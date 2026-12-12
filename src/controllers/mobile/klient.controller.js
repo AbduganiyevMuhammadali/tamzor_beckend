@@ -7,6 +7,7 @@ const { ok, fail, requireRole, WEEK_KEYS, PAGE_SIZE, mobilKalit, mobilVaqt, saba
 const sequelize = require('../../db/db-sequelize');
 const MijozReytingModel = require('../../models/mijozReyting.model');
 const { reytingYoz, reytingKorinish } = require('../../utils/reyting.utils');
+const { rasmOl } = require('../../utils/buyum.utils');
 
 const MAX_GPS_NUQTA = 2000;
 
@@ -44,7 +45,7 @@ function shapeClient(m) {
     klientcode: m.id,
     subKlient: false,
     notSell: false,
-    image: '',
+    image: m.rasm || '',
     subClientName: '',
     subClientId: '',
     regionId: m.territoriya_id != null ? String(m.territoriya_id) : '',
@@ -68,6 +69,8 @@ const mapKlientBody = (q) => {
   // noto'g'risi e'tiborsiz qoldiriladi (eski APK bo'sh/0 yuborishi mumkin)
   const nuqta = koordinataJuft(q.lat, q.lon ?? q.long);
   if (nuqta) { data.lat = nuqta.lat; data.lng = nuqta.lng; }
+  // 2026-12-12: do'kon rasmi — chekYuklash/ qaytargan rasm yo'li (diskda bo'lishi shart)
+  if (q.rasm !== undefined && q.rasm !== null && String(q.rasm).trim() !== '') data.rasm = rasmOl(q.rasm);
   return data;
 };
 
@@ -173,6 +176,11 @@ class MobileKlientController {
     // 2026-11-27: agent yangi mijoz qo'shganda lokatsiya majburiy (diller — GPS'siz ishlaydi, majburiy emas)
     if (req.currentRole === 'agent' && !req.currentAgent.diller && (data.lat === undefined || data.lng === undefined)) {
       throw new HttpException(400, "Yangi mijoz uchun lokatsiya majburiy — GPS'ni yoqib, do'kon oldida qayta saqlang");
+    }
+    // 2026-12-12: agentda do'kon rasmi majburiy (diller — ixtiyoriy). Eski APK (1.2.0+3 gacha) rasm yubormaydi —
+    // ular buzilmasligi uchun faqat `rasmTalab` belgisini yuborgan ilovadan talab qilinadi.
+    if (req.currentRole === 'agent' && !req.currentAgent.diller && q.rasmTalab && !data.rasm) {
+      throw new HttpException(400, "Yangi mijoz uchun do'kon rasmi majburiy");
     }
     const borini = async () => (mobilId ? MijozModel.findOne({ where: { mobil_id: mobilId }, attributes: ['id'] }) : null);
     const takrorJavob = (bor) => ok(res, { klientId: String(bor.id), takror: true }, 'Mijoz allaqachon saqlangan');

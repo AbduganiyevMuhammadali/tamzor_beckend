@@ -45,6 +45,7 @@ MijozModel.init({
   tashrif_chastota:{ type: DataTypes.STRING(30),  allowNull: true },
   lat:             { type: DataTypes.DECIMAL(10, 7), allowNull: true },
   lng:             { type: DataTypes.DECIMAL(10, 7), allowNull: true },
+  rasm:            { type: DataTypes.STRING(255), allowNull: true },   // 2026-12-12: do'kon rasmi ('/uploads/kassa/<nom>')
   izoh:            { type: DataTypes.TEXT,        allowNull: true },
   faol:            { type: DataTypes.BOOLEAN,     defaultValue: true },
   mobil_id:        { type: DataTypes.STRING(64),  allowNull: true },   // oflayn qo'shilgan mijoz kaliti

@@ -948,6 +948,7 @@ class MobileAvtolavkaController {
           klientId: String(m.id), nomi: m.nomi || '', yuridikNomi: m.yuridik_nomi || '',
           tel: m.telefon || '', tel2: m.telefon2 || '', manzil: m.manzil || '', moljal: m.mo_ljal || '',
           lat: m.lat != null ? n(m.lat) : null, lng: m.lng != null ? n(m.lng) : null,
+          rasm: m.rasm || null,   // 2026-12-12: do'kon rasmi
           qarz: balans < 0 ? -balans : 0, balans,
           kreditLimit: n(m.kredit_limit),
           narxTuri: m.narx_turi || 'chakana',
@@ -1254,6 +1255,7 @@ class MobileAvtolavkaController {
           klientId: String(m.id), nomi: m.nomi || '', yuridikNomi: m.yuridik_nomi || '',
           tel: m.telefon || '', tel2: m.telefon2 || '', manzil: m.manzil || '', moljal: m.mo_ljal || '',
           lat: m.lat != null ? n(m.lat) : null, lng: m.lng != null ? n(m.lng) : null,
+          rasm: m.rasm || null,   // 2026-12-12: do'kon rasmi
           qarz: balans < 0 ? -balans : 0, balans, kreditLimit: n(m.kredit_limit),
           narxTuri: m.narx_turi || 'chakana', ruyxatId: rid && ruyxatIds.has(rid) ? rid : null,
           tashrifKunlari: m.tashrif_kunlari || '',
