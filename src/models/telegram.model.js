@@ -22,9 +22,16 @@ TelegramXabarModel.init({
   chat_id:  { type: DataTypes.STRING(32), allowNull: true },
   tur:      { type: DataTypes.STRING(30), allowNull: false },
   matn:     { type: DataTypes.TEXT, allowNull: true },
-  holat:    { type: DataTypes.ENUM('yuborildi', 'xato'), allowNull: false },
+  // 2026-12-15: 'kutilmoqda' — navbatda (amal saqlangan, xabar hali yetmagan; migrations/20261215000003)
+  holat:    { type: DataTypes.ENUM('kutilmoqda', 'yuborildi', 'xato'), allowNull: false },
   xato:     { type: DataTypes.STRING(255), allowNull: true },
   kim:      { type: DataTypes.STRING(150), allowNull: true },
-}, { sequelize, modelName: 'TelegramXabarModel', tableName: 'telegram_xabar', timestamps: true, paranoid: false });
+  urinish:  { type: DataTypes.INTEGER, allowNull: false, defaultValue: 0 },
+  keyingi:  { type: DataTypes.DATE, allowNull: true },
+  fayl:     { type: DataTypes.BLOB('medium'), allowNull: true },      // chek PDF (yuborilgach — null)
+  fayl_nomi: { type: DataTypes.STRING(120), allowNull: true },
+  yuborildi_vaqt: { type: DataTypes.DATE, allowNull: true },
+}, { sequelize, modelName: 'TelegramXabarModel', tableName: 'telegram_xabar', timestamps: true, paranoid: false,
+  defaultScope: { attributes: { exclude: ['fayl'] } } });
 
 module.exports = { MijozTelegramModel, TelegramXabarModel };

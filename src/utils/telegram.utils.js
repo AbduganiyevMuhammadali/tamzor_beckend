@@ -12,6 +12,12 @@
    xabar boradi, yetmasa amal to'xtamaydi.
    Bot sozlanmagan (.env TELEGRAM_BOT_TOKEN yo'q, masalan demo) — xabar yo'q, hech narsa bloklanmaydi.
 
+   2026-12-15 — XABAR NAVBATI: amal Telegram'ni KUTMAYDI. Xabar (chek PDF) amal tranzaksiyasi ichida telegram_xabar
+     ga 'kutilmoqda' bo'lib yoziladi, tranzaksiya saqlangach (afterCommit) darhol yuboriladi. Yetmasa (internet,
+     Telegram ishlamayapti) — har TELEGRAM_QAYTA_SEK (60) soniyada qayta, jami NAVBAT_MAX (10) marta; keyin 'xato'.
+     Mijoz botni bloklagan bo'lsa (403) — bog'lanish 'bloklangan', xabar 'xato', qayta urinilmaydi.
+     Yuqoridagi "xabar yetmasa amal saqlanmaydi" qoidasi endi YO'Q; ulanmagan/bloklagan tekshiruvi (bazadan) qoladi.
+
    2026-12-15 — "MIJOZNI BOTGA ULASH MAJBURIY" (sozlama tg_majburiy, standart YONIQ) ajratildi:
      • tur yoqilgani (tg_<tur>) endi faqat XABAR yuborilishini belgilaydi;
      • majburiy YONIQ: ulanmagan / botni bloklagan mijozga qat'iy amallar (sotuv, to'lov, vozvrat, almashtirish,
@@ -25,6 +31,7 @@
    Yangilanishlar long polling (getUpdates) bilan olinadi — bitta jarayon (pm2 fork), webhook/HTTPS shart emas. */
 const { AsyncLocalStorage } = require('async_hooks');
 const sequelize = require('../db/db-sequelize');
+const { Op } = require('sequelize');
 const HttpException = require('./HttpException.utils');
 const SozlamaModel = require('../models/sozlama.model');
 const { MijozTelegramModel, TelegramXabarModel } = require('../models/telegram.model');
@@ -157,32 +164,56 @@ async function ulanishTekshir(mijozId, { t = null, mijozNomi = null } = {}) {
   if (!links.some(l => l.holat === 'faol')) throw new HttpException(400, links.length ? BLOKLAGAN(mijozNomi) : ULANMAGAN(mijozNomi));
 }
 
-/** Xabarni yuboradi. Kamida bitta chatga yetsa — OK; bloklagan chatlar 'bloklangan' bo'ladi.
-    qatiy: hech biriga yetmasa — throw (amal tranzaksiyasi qaytadi). */
-async function yubor(links, matn, { tur, mijozId, kim = null, qatiy = true, mijozNomi = null, fayl = null }) {
-  let yetdi = 0, oxirgiXato = null, tarmoq = false;
-  const jurnal = fayl ? `${matn}\n[📎 ${fayl.nom}]` : matn;
-  for (const l of links) {
-    try {
-      // 2026-12-15: chek PDF fayl bo'lib boradi (matn — fayl izohi)
-      if (fayl) await apiFayl('sendDocument', { chat_id: l.chat_id, caption: matn.slice(0, 1024) }, fayl);
-      else await api('sendMessage', { chat_id: l.chat_id, text: matn, disable_web_page_preview: true });
-      yetdi++;
-      await MijozTelegramModel.update({ oxirgi_xabar: new Date(), xato: null }, { where: { id: l.id } });
-      await TelegramXabarModel.create({ mijoz_id: mijozId, chat_id: l.chat_id, tur, matn: jurnal, holat: 'yuborildi', kim });
-    } catch (e) {
-      oxirgiXato = e;
-      const bloklangan = e.tgKod === 403 || (e.tgKod === 400 && /chat not found|user is deactivated/i.test(e.tgTavsif || ''));
-      if (bloklangan) await MijozTelegramModel.update({ holat: 'bloklangan', xato: String(e.tgTavsif || e.message).slice(0, 255) }, { where: { id: l.id } });
-      else tarmoq = true;
-      await TelegramXabarModel.create({ mijoz_id: mijozId, chat_id: l.chat_id, tur, matn: jurnal, holat: 'xato', xato: String(e.tgTavsif || e.message).slice(0, 255), kim }).catch(() => {});
+/* ── Xabar navbati (2026-12-15) ─────────────────────────── */
+const NAVBAT_MAX = 10;
+const qaytaSek = () => Math.max(1, Number(process.env.TELEGRAM_QAYTA_SEK) || 60);
+const jarayonda = new Set();
+
+/** Navbatdagi bitta xabarni yuborishga urinadi (yetdi / bloklagan / qayta urinish / oxirgi urinish — xato) */
+async function urinib(id) {
+  if (jarayonda.has(id)) return;
+  jarayonda.add(id);
+  try {
+    const x = await TelegramXabarModel.unscoped().findByPk(id);
+    if (!x || x.holat !== 'kutilmoqda') return;
+    const link = await MijozTelegramModel.findOne({ where: { mijoz_id: x.mijoz_id, chat_id: x.chat_id } });
+    if (!link || link.holat !== 'faol') {
+      await x.update({ holat: 'xato', xato: link ? 'Mijoz botni bloklagan' : "Bog'lanish o'chirilgan", fayl: null, keyingi: null });
+      return;
     }
+    const urinish = x.urinish + 1;
+    try {
+      if (x.fayl) await apiFayl('sendDocument', { chat_id: x.chat_id, caption: String(x.matn || '').slice(0, 1024) }, { nom: x.fayl_nomi || 'chek.pdf', buf: x.fayl });
+      else await api('sendMessage', { chat_id: x.chat_id, text: x.matn, disable_web_page_preview: true });
+      await x.update({ holat: 'yuborildi', urinish, xato: null, fayl: null, keyingi: null, yuborildi_vaqt: new Date() });
+      await link.update({ oxirgi_xabar: new Date(), xato: null });
+    } catch (e) {
+      const tavsif = String(e.tgTavsif || e.message).slice(0, 255);
+      const bloklangan = e.tgKod === 403 || (e.tgKod === 400 && /chat not found|user is deactivated/i.test(e.tgTavsif || ''));
+      if (bloklangan) {
+        await link.update({ holat: 'bloklangan', xato: tavsif });
+        await x.update({ holat: 'xato', urinish, xato: tavsif, fayl: null, keyingi: null });
+      } else if (urinish >= NAVBAT_MAX) {
+        await x.update({ holat: 'xato', urinish, xato: `${NAVBAT_MAX} marta urinildi: ${tavsif}`.slice(0, 255), fayl: null, keyingi: null });
+      } else {
+        await x.update({ urinish, xato: tavsif, keyingi: new Date(Date.now() + qaytaSek() * 1000) });
+      }
+    }
+  } catch (e) {
+    console.error('[telegram] navbat', id, e.message);
+  } finally {
+    jarayonda.delete(id);
   }
-  if (!yetdi && qatiy) {
-    if (tarmoq) throw new HttpException(502, `Telegram'ga xabar yuborilmadi (${oxirgiXato ? oxirgiXato.message : 'aloqa yo\'q'}) — amal saqlanmadi, keyinroq qayta urinib ko'ring`);
-    throw new HttpException(400, BLOKLAGAN(mijozNomi));
-  }
-  return yetdi;
+}
+
+/** Vaqti kelgan navbat xabarlari (bot jarayonida har bir necha soniyada) */
+async function navbatIshla() {
+  if (!botBor()) return 0;
+  const rows = await TelegramXabarModel.findAll({
+    where: { holat: 'kutilmoqda', keyingi: { [Op.lte]: new Date() } }, attributes: ['id'], order: [['id', 'ASC']], limit: 50, raw: true,
+  });
+  for (const r of rows) await urinib(r.id);
+  return rows.length;
 }
 
 /** Amal ichida (tranzaksiya oxirida): tur yoqilgan bo'lsa xabar yuboradi; qat'iy turda yetmasa throw.
@@ -201,7 +232,7 @@ const kontekst = new AsyncLocalStorage();   // shablondagi {mijoz} uchun
 async function xabar(mijozId, tur, matn, { t = null, kim = null, mijozNomi = null } = {}) {
   const tay = await tayyorla(mijozId, tur, { t, mijozNomi });
   if (!tay) return 0;
-  const { links, qatiy } = tay;
+  const { links } = tay;
   const [r] = await sequelize.query('SELECT nomi, telefon FROM mijoz WHERE id = :id', { replacements: { id: mijozId }, type: sequelize.QueryTypes.SELECT, ...(t ? { transaction: t } : {}) });
   const nomi = mijozNomi || (r ? r.nomi : '');
   const store = { mijoz: nomi, telefon: r ? r.telefon : '' };
@@ -219,7 +250,19 @@ async function xabar(mijozId, tur, matn, { t = null, kim = null, mijozNomi = nul
       console.error('[telegram] chek PDF:', e.message);
     }
   }
-  return yubor(links, m, { tur, mijozId, kim, qatiy, mijozNomi, fayl });
+  // Navbatga (amal tranzaksiyasi ichida — amal qaytsa, xabar ham yo'q); saqlangach darhol yuboriladi
+  const keyingi = new Date(Date.now() + qaytaSek() * 1000);   // darhol urinish tugamasa — ishchi keyin oladi
+  const ids = [];
+  for (const l of links) {
+    const x = await TelegramXabarModel.create({
+      mijoz_id: mijozId, chat_id: l.chat_id, tur, matn: m, holat: 'kutilmoqda', kim, urinish: 0, keyingi,
+      fayl: fayl ? fayl.buf : null, fayl_nomi: fayl ? fayl.nom : null,
+    }, t ? { transaction: t } : {});
+    ids.push(x.id);
+  }
+  const ket = () => { for (const id of ids) urinib(id); };
+  if (t) t.afterCommit(ket); else ket();
+  return ids.length;
 }
 
 /** Yumshoq: xato hech qachon tashlanmaydi (admin amallari, tranzaksiyadan keyin) */
@@ -569,6 +612,10 @@ let ishlayapti = false;
 async function botniIshgaTushir() {
   if (!botBor() || ishlayapti || process.env.NODE_ENV === 'test') return;
   ishlayapti = true;
+  // 2026-12-15: xabar navbati ishchisi (yetmagan xabarlarni qayta yuboradi)
+  const tick = Math.max(1, Math.min(60, Number(process.env.TELEGRAM_NAVBAT_TICK_SEK) || 15)) * 1000;
+  setInterval(() => { navbatIshla().catch((e) => console.error('[telegram] navbat', e.message)); }, tick).unref();
+  navbatIshla().catch(() => {});
   try { botNomi = (await api('getMe', {}, { timeoutMs: 10000 })).username || null; } catch (e) { /* keyinroq */ }
   const s = await SozlamaModel.findByPk('tg_offset').catch(() => null);
   let offset = s ? Number(s.qiymat) || 0 : 0;
@@ -591,6 +638,6 @@ async function botniIshgaTushir() {
 }
 
 module.exports = {
-  TURLAR, KALITLAR, botBor, sozlamalar, sozlamaYoz, majburiy, ulanishTekshir, tayyorla, yubor, xabar, xabarYumshoq, holatlar, mobilBlok,
+  TURLAR, KALITLAR, botBor, sozlamalar, sozlamaYoz, majburiy, ulanishTekshir, tayyorla, xabar, navbatIshla, urinib, NAVBAT_MAX, xabarYumshoq, holatlar, mobilBlok,
   nomlarniToldir, almashtirishMatni, shablonlar, shablonYoz, shablonNamuna, shablonQoll, SHABLONLAR, sotuvMatni, tolovMatni, vozvratMatni, buyumMatni, vadaMatni, bekorMatni, plastikMatni, botniIshgaTushir, yangilanish,
 };

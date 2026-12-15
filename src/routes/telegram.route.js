@@ -3,7 +3,7 @@
    PATCH  /telegram/sozlama  { majburiy?: bool, turlar: { sotuv: true, ... } }  — faqat Admin (2026-12-15: majburiy — ulash shartmi; turlar — faqat xabar)
    GET    /telegram/mijoz/:id                    — mijozning Telegram bog'lanishlari va oxirgi 50 xabar
    DELETE /telegram/mijoz/:id/:bogId             — bog'lanishni o'chirish (Admin)
-   GET    /telegram/xabarlar?mijoz_id&holat&page — jurnal (100 tadan)
+   GET    /telegram/xabarlar?mijoz_id&holat(kutilmoqda|yuborildi|xato)&page — jurnal (100 tadan)
    GET    /telegram/shablonlar · PATCH /telegram/shablonlar { kalit: matn|null } (Admin) · POST /telegram/shablonlar/namuna { kalit, matn } */
 const express = require('express');
 const router = express.Router();
@@ -39,7 +39,7 @@ router.delete('/mijoz/:id/:bogId', auth('Admin'), h(async (req, res) => {
 router.get('/xabarlar', auth(), h(async (req, res) => {
   const where = {};
   if (req.query.mijoz_id) where.mijoz_id = Number(req.query.mijoz_id) || 0;
-  if (['yuborildi', 'xato'].includes(req.query.holat)) where.holat = req.query.holat;
+  if (['kutilmoqda', 'yuborildi', 'xato'].includes(req.query.holat)) where.holat = req.query.holat;
   const page = Math.max(1, parseInt(req.query.page, 10) || 1);
   const { count, rows } = await TelegramXabarModel.findAndCountAll({ where, order: [['id', 'DESC']], limit: 100, offset: (page - 1) * 100, raw: true });
   res.send({ count, rows, page, pages: Math.ceil(count / 100) });
