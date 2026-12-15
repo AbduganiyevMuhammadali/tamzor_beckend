@@ -385,6 +385,9 @@ async function createAriza({ body, agent, turi, manba = 'mobil', webUser = null,
           naqd: parseFloat(ariza.tolangan_summa) || 0, plastik: plastikMi ? plastikSumma : 0,
         });
       }, { t, mijozNomi: mijoz.nomi, kim: agent ? `Agent: ${agent.fullname}` : (webUser || null) });
+    } else if (!telegramsiz && mijoz) {
+      // 2026-12-15: xabarsiz hujjatlar (zakaz, eski vozvrat) — "ulash majburiy" bo'lsa ulanmagan mijozga ham saqlanmaydi
+      await require('../../utils/telegram.utils').ulanishTekshir(mijoz.id, { t, mijozNomi: mijoz.nomi });
     }
 
     return ariza;

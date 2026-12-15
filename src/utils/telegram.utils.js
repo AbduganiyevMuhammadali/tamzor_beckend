@@ -12,6 +12,14 @@
    xabar boradi, yetmasa amal to'xtamaydi.
    Bot sozlanmagan (.env TELEGRAM_BOT_TOKEN yo'q, masalan demo) — xabar yo'q, hech narsa bloklanmaydi.
 
+   2026-12-15 — "MIJOZNI BOTGA ULASH MAJBURIY" (sozlama tg_majburiy, standart YONIQ) ajratildi:
+     • tur yoqilgani (tg_<tur>) endi faqat XABAR yuborilishini belgilaydi;
+     • majburiy YONIQ: ulanmagan / botni bloklagan mijozga qat'iy amallar (sotuv, to'lov, vozvrat, almashtirish,
+       buyum, va'da; web sotuv ham) SAQLANMAYDI — xabar turi o'chiq bo'lsa ham; xabar yoqilgan bo'lib yetmasa —
+       amal saqlanmaydi (avvalgidek);
+     • majburiy O'CHIQ: hech narsa bloklanmaydi — ulangan bo'lsa xabar boradi, ulanmagan / yetmasa amal o'tadi.
+     Ulash (QR, /start) har doim mumkin. Yo'l, tahrirlash, qo'ng'iroq, keldim/ketdim, sotmadim, rasm — cheklanmaydi.
+
    Bog'lanish: mijoz botda /start → "Telefon raqamni yuborish" (Telegram kontakti, faqat o'ziniki) →
    raqamning oxirgi 9 raqami mijoz.telefon / telefon2 ga mos kelgan barcha mijozlarga bog'lanadi.
    Yangilanishlar long polling (getUpdates) bilan olinadi — bitta jarayon (pm2 fork), webhook/HTTPS shart emas. */
@@ -63,6 +71,13 @@ async function api(metod, body, { timeoutMs = 15000 } = {}) {
 }
 
 /* ── Sozlamalar ─────────────────────────────────────────── */
+const MAJBURIY = 'tg_majburiy';
+/** Mijozni botga ulash majburiymi (yozuv yo'q — YONIQ) */
+async function majburiy(t) {
+  const r = await SozlamaModel.findOne({ where: { kalit: MAJBURIY }, raw: true, ...(t ? { transaction: t } : {}) });
+  return !r || String(r.qiymat) !== '0';
+}
+
 async function turlar(t) {
   const rows = await SozlamaModel.findAll({ where: { kalit: KALITLAR.map(k => `tg_${k}`) }, raw: true, ...(t ? { transaction: t } : {}) });
   const by = Object.fromEntries(rows.map(r => [r.kalit.slice(3), String(r.qiymat) === '1']));
@@ -70,13 +85,14 @@ async function turlar(t) {
 }
 
 async function sozlamalar() {
-  const [tr, [stat]] = await Promise.all([
-    turlar(),
+  const [tr, maj, [stat]] = await Promise.all([
+    turlar(), majburiy(),
     sequelize.query(`SELECT COUNT(DISTINCT CASE WHEN holat = 'faol' THEN mijoz_id END) faol, COUNT(DISTINCT CASE WHEN holat = 'bloklangan' THEN mijoz_id END) bloklangan FROM mijoz_telegram`, { type: sequelize.QueryTypes.SELECT }),
   ]);
   if (botBor() && !botNomi) { try { botNomi = (await api('getMe', {}, { timeoutMs: 5000 })).username || null; } catch (e) { /* tarmoq */ } }
   return {
     bot: { sozlangan: botBor(), username: botBor() ? botNomi : null, havola: botBor() && botNomi ? `https://t.me/${botNomi}` : null },
+    majburiy: maj,
     turlar: tr,
     tur_nomlari: Object.fromEntries(KALITLAR.map(k => [k, TURLAR[k].nomi])),
     qatiy: Object.fromEntries(KALITLAR.map(k => [k, TURLAR[k].qatiy])),
@@ -85,7 +101,11 @@ async function sozlamalar() {
 }
 
 async function sozlamaYoz(body) {
-  const b = body && typeof body === 'object' ? (body.turlar && typeof body.turlar === 'object' ? body.turlar : body) : {};
+  const raw = body && typeof body === 'object' ? body : {};
+  const maj = raw.majburiy;
+  if (maj !== undefined && typeof maj !== 'boolean') throw new HttpException(400, "majburiy true yoki false bo'lsin");
+  const b = raw.turlar && typeof raw.turlar === 'object' ? raw.turlar
+    : Object.fromEntries(Object.entries(raw).filter(([k]) => k !== 'majburiy' && k !== 'turlar'));
   for (const [k, v] of Object.entries(b)) {
     if (!KALITLAR.includes(k)) throw new HttpException(400, `Noma'lum tur "${k}" (${KALITLAR.join(', ')})`);
     if (typeof v !== 'boolean') throw new HttpException(400, `${k} true yoki false bo'lsin`);
@@ -93,6 +113,7 @@ async function sozlamaYoz(body) {
   for (const [k, v] of Object.entries(b)) {
     await SozlamaModel.upsert({ kalit: `tg_${k}`, qiymat: v ? '1' : '0', izoh: `Telegram: ${TURLAR[k].nomi}` });
   }
+  if (maj !== undefined) await SozlamaModel.upsert({ kalit: MAJBURIY, qiymat: maj ? '1' : '0', izoh: 'Telegram: mijozni botga ulash majburiy' });
   return sozlamalar();
 }
 
@@ -100,17 +121,25 @@ async function sozlamaYoz(body) {
 const ULANMAGAN = (nomi) => `${nomi ? `"${nomi}" ` : 'Mijoz '}Telegram botga ulanmagan — mijoz botni o'z telefon raqami bilan /start qilishi kerak. Amal saqlanmadi`;
 const BLOKLAGAN = (nomi) => `${nomi ? `"${nomi}" ` : 'Mijoz '}botni bloklagan yoki Telegram akkaunti o'chirilgan — xabar yetkazilmadi, amal saqlanmadi`;
 
-/** Yoqilgan tur uchun mijozning faol bog'lanishlari (yo'q bo'lsa — qat'iy turda 400). null — xabar kerak emas */
+/** Amal uchun: majburiy + qat'iy turda ulanmagan mijoz — 400. Xabar kerak bo'lsa { links, qatiy }, aks holda null.
+    qatiy — xabar yetmasa amal to'xtaydimi (faqat majburiy YONIQ va qat'iy turda). */
 async function tayyorla(mijozId, tur, { t = null, mijozNomi = null } = {}) {
   if (!botBor() || !mijozId || !TURLAR[tur]) return null;
-  if (!(await turlar(t))[tur]) return null;
+  const [tr, maj] = await Promise.all([turlar(t), majburiy(t)]);
+  const qatiy = maj && TURLAR[tur].qatiy;
+  if (!tr[tur] && !qatiy) return null;
   const links = await MijozTelegramModel.findAll({ where: { mijoz_id: mijozId }, raw: true, ...(t ? { transaction: t } : {}) });
   const faol = links.filter(l => l.holat === 'faol');
-  if (!faol.length) {
-    if (!TURLAR[tur].qatiy) return null;
-    throw new HttpException(400, links.length ? BLOKLAGAN(mijozNomi) : ULANMAGAN(mijozNomi));
-  }
-  return faol;
+  if (!faol.length && qatiy) throw new HttpException(400, links.length ? BLOKLAGAN(mijozNomi) : ULANMAGAN(mijozNomi));
+  if (!tr[tur] || !faol.length) return null;
+  return { links: faol, qatiy };
+}
+
+/** Xabar yubormaydigan amallar uchun (web sotuv, eski vozvrat): majburiy bo'lsa mijoz botga ulangan bo'lishi shart */
+async function ulanishTekshir(mijozId, { t = null, mijozNomi = null } = {}) {
+  if (!botBor() || !mijozId || !(await majburiy(t))) return;
+  const links = await MijozTelegramModel.findAll({ where: { mijoz_id: mijozId }, raw: true, ...(t ? { transaction: t } : {}) });
+  if (!links.some(l => l.holat === 'faol')) throw new HttpException(400, links.length ? BLOKLAGAN(mijozNomi) : ULANMAGAN(mijozNomi));
 }
 
 /** Xabarni yuboradi. Kamida bitta chatga yetsa — OK; bloklagan chatlar 'bloklangan' bo'ladi.
@@ -152,15 +181,16 @@ async function nomlarniToldir(qatorlar, t = null) {
 const kontekst = new AsyncLocalStorage();   // shablondagi {mijoz} uchun
 
 async function xabar(mijozId, tur, matn, { t = null, kim = null, mijozNomi = null } = {}) {
-  const links = await tayyorla(mijozId, tur, { t, mijozNomi });
-  if (!links) return 0;
+  const tay = await tayyorla(mijozId, tur, { t, mijozNomi });
+  if (!tay) return 0;
+  const { links, qatiy } = tay;
   let nomi = mijozNomi;
   if (!nomi) {
     const [r] = await sequelize.query('SELECT nomi FROM mijoz WHERE id = :id', { replacements: { id: mijozId }, type: sequelize.QueryTypes.SELECT, ...(t ? { transaction: t } : {}) });
     nomi = r ? r.nomi : '';
   }
   const m = typeof matn === 'function' ? await kontekst.run({ mijoz: nomi }, () => matn()) : matn;
-  return yubor(links, m, { tur, mijozId, kim, qatiy: TURLAR[tur].qatiy, mijozNomi });
+  return yubor(links, m, { tur, mijozId, kim, qatiy, mijozNomi });
 }
 
 /** Yumshoq: xato hech qachon tashlanmaydi (admin amallari, tranzaksiyadan keyin) */
@@ -178,13 +208,15 @@ async function holatlar(mijozIds) {
   return out;
 }
 
-/** Mobil ilova uchun: bot holati va qat'iy yoqilgan turlar */
+/** Mobil ilova uchun: bot holati va ulanmagan mijozga BLOKLANADIGAN turlar (2026-12-15: majburiy YONIQ — barcha
+    qat'iy turlar, O'CHIQ — hech biri; xabar turlari blokka ta'sir qilmaydi) */
 async function mobilBlok(agent = null) {
-  if (!botBor()) return { sozlangan: false, turlar: {}, bot: null, havola: null };
+  if (!botBor()) return { sozlangan: false, majburiy: false, turlar: {}, bot: null, havola: null };
   if (!botNomi) { try { botNomi = (await api('getMe', {}, { timeoutMs: 5000 })).username || null; } catch (e) { /* tarmoq */ } }
-  const tr = await turlar();
+  const maj = await majburiy();
   return {
-    sozlangan: true, turlar: Object.fromEntries(KALITLAR.filter(k => tr[k] && TURLAR[k].qatiy).map(k => [k, true])), bot: botNomi,
+    sozlangan: true, majburiy: maj,
+    turlar: maj ? Object.fromEntries(KALITLAR.filter(k => TURLAR[k].qatiy).map(k => [k, true])) : {}, bot: botNomi,
     // 2026-11-28: agentning shaxsiy havolasi (QR) — mijoz skanerlasa faqat shu agentning mijozi sifatida ulanadi
     havola: botNomi && agent ? `https://t.me/${botNomi}?start=a${agent.id}` : null,
   };
@@ -513,6 +545,6 @@ async function botniIshgaTushir() {
 }
 
 module.exports = {
-  TURLAR, KALITLAR, botBor, sozlamalar, sozlamaYoz, tayyorla, yubor, xabar, xabarYumshoq, holatlar, mobilBlok,
+  TURLAR, KALITLAR, botBor, sozlamalar, sozlamaYoz, majburiy, ulanishTekshir, tayyorla, yubor, xabar, xabarYumshoq, holatlar, mobilBlok,
   nomlarniToldir, almashtirishMatni, shablonlar, shablonYoz, shablonNamuna, shablonQoll, SHABLONLAR, sotuvMatni, tolovMatni, vozvratMatni, buyumMatni, vadaMatni, bekorMatni, plastikMatni, botniIshgaTushir, yangilanish,
 };

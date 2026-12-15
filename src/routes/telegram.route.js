@@ -1,6 +1,6 @@
 /* TELEGRAM MIJOZ BOTI (2026-11-28) — web: sozlamalar, mijoz bog'lanishlari, xabarlar jurnali (utils/telegram.utils.js)
    GET    /telegram/sozlama                      — bot holati, turlar (yoqilgan/o'chiq), statistika
-   PATCH  /telegram/sozlama  { turlar: { sotuv: true, ... } }  — faqat Admin
+   PATCH  /telegram/sozlama  { majburiy?: bool, turlar: { sotuv: true, ... } }  — faqat Admin (2026-12-15: majburiy — ulash shartmi; turlar — faqat xabar)
    GET    /telegram/mijoz/:id                    — mijozning Telegram bog'lanishlari va oxirgi 50 xabar
    DELETE /telegram/mijoz/:id/:bogId             — bog'lanishni o'chirish (Admin)
    GET    /telegram/xabarlar?mijoz_id&holat&page — jurnal (100 tadan)
