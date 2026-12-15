@@ -74,6 +74,8 @@ async function chekYukla() {
 
   // Super agent (tekshiruv logini) + unga biriktirilgan 2 agent
   const kunlar = ['Du', 'Se', 'Ch', 'Pa', 'Ju', 'Sh', 'Ya'];
+  // 2026-12-15: demo test boti — barcha xabar turlari yoqilgan (bot o'chiq bo'lsa ta'siri yo'q)
+  await w('PATCH', '/telegram/sozlama', { turlar: { sotuv: true, tolov: true, vozvrat: true, almashtirish: true, buyum: true, vada: true, bekor: true, plastik_tasdiq: true } });
   const sa = await w('POST', '/agents', { fullname: 'Tekshiruv agenti', plan_summa: 10000000, login: sir.REVIEW_LOGIN, parol: sir.REVIEW_PAROL, tashrif_kunlari: kunlar, territoriya_id: vil.id, super_agent: true, mijoz_tahrir: true });
   const a1 = await w('POST', '/agents', { fullname: 'Anvar Karimov', plan_summa: 8000000, tashrif_kunlari: kunlar, territoriya_id: vil.id, super_agent_id: sa.id });
   const a2 = await w('POST', '/agents', { fullname: 'Bobur Aliyev', plan_summa: 8000000, tashrif_kunlari: kunlar, territoriya_id: vil.id, super_agent_id: sa.id });
