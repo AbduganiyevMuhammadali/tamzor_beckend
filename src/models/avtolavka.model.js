@@ -58,6 +58,9 @@ AvtolavkaHujjatModel.init({
   imzo_vaqt:        { type: DataTypes.DATE, allowNull: true },
   agent_rad_sababi: { type: DataTypes.STRING(255), allowNull: true },
   imzo_mobil_id:    { type: DataTypes.STRING(64), allowNull: true },
+  // 2026-12-15: topshiruvchi — imzolangan paytdagi nusxa (sozlama 'dalolatnoma_topshiruvchi')
+  topshiruvchi_nomi: { type: DataTypes.STRING(120), allowNull: true },
+  topshiruvchi_imzo: { type: DataTypes.STRING(255), allowNull: true },
 }, {
   sequelize, modelName: 'AvtolavkaHujjatModel', tableName: 'avtolavka_hujjat',
   timestamps: true, paranoid: false,

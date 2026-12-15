@@ -179,7 +179,7 @@ class AvtolavkaController {
   yuklashTuzat = async (req, res) => {
     const Y = require('../../utils/yukImzo.utils');
     const h = await Y.tuzat(req.params.id, req.body && req.body.qatorlar, req.currentUser);
-    res.send(Y.dalolatnoma(await AvtolavkaHujjatModel.findByPk(h.id, { include: INCLUDE })));
+    res.send(Y.dalolatnoma(await AvtolavkaHujjatModel.findByPk(h.id, { include: INCLUDE }), { topshiruvchi: await Y.topshiruvchi() }));
   };
 
   // 2026-11-27: GET /avtolavka/yuklash/:id/dalolatnoma — yuk dalolatnomasi (ko'rish / chop etish / PDF)
@@ -188,7 +188,8 @@ class AvtolavkaController {
     if (!h || h.tur !== 'yuklash') throw new HttpException(404, 'Yuklash hujjati topilmadi');
     const S = require('../../models/sozlama.model');
     const chek = Object.fromEntries((await S.findAll({ where: { kalit: ['chek_nomi', 'chek_telefon', 'chek_manzil'] }, raw: true })).map(x => [x.kalit.replace('chek_', ''), x.qiymat]));
-    res.send(require('../../utils/yukImzo.utils').dalolatnoma(h, { firma: chek }));
+    const Y = require('../../utils/yukImzo.utils');
+    res.send(Y.dalolatnoma(h, { firma: chek, topshiruvchi: await Y.topshiruvchi() }));
   };
 
   // PATCH /avtolavka/yuklash/:id/tasdiqla — tovar agent omboriga o'tadi

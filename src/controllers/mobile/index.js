@@ -140,6 +140,7 @@ module.exports = {
   yuklashQabul: avtolavka.yuklashQabul,
   yuklashBekor: avtolavka.yuklashBekor,
   yuklashImzo: avtolavka.yuklashImzo,   // 2026-11-27
+  yuklashTarix: avtolavka.yuklashTarix,   // 2026-12-15
   yuklashRad: avtolavka.yuklashRad,
   kunYakuni: avtolavka.kunYakuni,
   kunniYopish: avtolavka.kunniYopish,

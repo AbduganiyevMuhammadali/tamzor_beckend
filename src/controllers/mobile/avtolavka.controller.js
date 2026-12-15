@@ -105,6 +105,18 @@ const hujjatShakli = (h) => ({
   products: (h.qatorlar || []).map(qatorShakli),
 });
 
+/* 2026-12-15: yuk dalolatnomasi — hujjat + topshiruvchi (imzolangan: o'sha paytdagi nusxa, aks holda [joriy] sozlama) */
+const dalolatnomaShakli = (h, joriy) => {
+  const t = require('../../utils/yukImzo.utils').hujjatTopshiruvchi(h, joriy);
+  return { ...hujjatShakli(h), agentNomi: h.agent_nomi || '', topshiruvchiNomi: t.nomi, topshiruvchiImzo: t.imzo };
+};
+
+const dalolatnomalarShakli = async (list) => {
+  if (!list.length) return [];
+  const joriy = await require('../../utils/yukImzo.utils').topshiruvchi();
+  return list.map(h => dalolatnomaShakli(h, joriy));
+};
+
 /* Mobil mahsulot ro'yxatidan { tovar_id, dona, blok } — saveSell bilan bir xil kalitlar */
 function mobilQatorlar(products) {
   return (Array.isArray(products) ? products : []).map(p => ({
@@ -742,15 +754,30 @@ class MobileAvtolavkaController {
     if (!/\.(png|jpe?g|webp)$/i.test(imzo)) throw new HttpException(400, "Imzo rasm bo'lishi kerak (png/jpg)");
     const r = await Y.imzola(agent, { docId: req.body.docId, imzo, mobilId: mobilKalit(req.body.mobilId) });
     const h = await AvtolavkaHujjatModel.findByPk(r.hujjat.id, { include: INCLUDE });
-    ok(res, { ...hujjatShakli(h), takror: r.takror }, r.takror ? 'Allaqachon imzolangan' : 'Dalolatnoma imzolandi');
+    ok(res, { ...dalolatnomaShakli(h, await Y.topshiruvchi()), takror: r.takror }, r.takror ? 'Allaqachon imzolangan' : 'Dalolatnoma imzolandi');
   };
 
   // 2026-11-27: POST yuklashRad/ { docId, sabab } — soni mos emas: omborchi tuzatadi
   yuklashRad = async (req, res) => {
     const agent = dillerEmas(req, res); if (!agent) return;
-    const r = await require('../../utils/yukImzo.utils').radEt(agent, { docId: req.body.docId, sabab: req.body.sabab });
+    const Y = require('../../utils/yukImzo.utils');
+    const r = await Y.radEt(agent, { docId: req.body.docId, sabab: req.body.sabab });
     const h = await AvtolavkaHujjatModel.findByPk(r.hujjat.id, { include: INCLUDE });
-    ok(res, { ...hujjatShakli(h), takror: r.takror }, 'Rad etildi — omborchi tuzatadi');
+    ok(res, { ...dalolatnomaShakli(h, await Y.topshiruvchi()), takror: r.takror }, 'Rad etildi — omborchi tuzatadi');
+  };
+
+  // 2026-12-15: GET yuklashTarix/?offset=0&limit=20 — imzolangan yuk dalolatnomalari, yangisi birinchi (sahifalab).
+  // Javob: { items: [dalolatnoma], keyingiOffset: number | null }
+  yuklashTarix = async (req, res) => {
+    const agent = dillerEmas(req, res); if (!agent) return;
+    const offset = Math.max(0, parseInt(req.query.offset, 10) || 0);
+    const limit = Math.min(50, Math.max(1, parseInt(req.query.limit, 10) || 20));
+    const rows = await AvtolavkaHujjatModel.findAll({
+      where: { agent_id: agent.id, tur: 'yuklash', holat: 'tasdiqlangan', imzo_holat: 'imzolangan' },
+      include: INCLUDE, order: [['imzo_vaqt', 'DESC'], ['id', 'DESC']], offset, limit: limit + 1,
+    });
+    const joriy = await require('../../utils/yukImzo.utils').topshiruvchi();
+    ok(res, { items: rows.slice(0, limit).map(h => dalolatnomaShakli(h, joriy)), keyingiOffset: rows.length > limit ? offset + limit : null });
   };
 
   // POST yuklashBekor/ { docId } — agent o'z so'rovini qaytarib oladi (faqat tasdiqlanmagan)
@@ -972,7 +999,7 @@ class MobileAvtolavkaController {
       // Oflayn yuklash so'rovi va Mashina ekrani uchun
       ombor, tavsiya: agent.diller ? null : tavsiya, yuklashlar,
       // 2026-11-27: imzolanishi kerak bo'lgan yuk dalolatnomalari (kutilmoqda | rad_etildi) — bor ekan sotuv bloklangan
-      dalolatnomalar: imzosizlar.map(hujjatShakli),
+      dalolatnomalar: await dalolatnomalarShakli(imzosizlar),
       sabablar: SABABLAR.filter(x => x.tip === 'Причина').map(x => ({ id: x.id, name: x.name, neytral: !!x.neytral })),
       reytingQoida: await reytingQoidalari(),
     });

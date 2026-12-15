@@ -20,6 +20,45 @@ const n = (v) => parseFloat(v) || 0;
 const r3 = (v) => Math.round(n(v) * 1000) / 1000;
 const EPS = 0.001;
 
+/* 2026-12-15: TOPSHIRUVCHI — dalolatnomada yuk topshirgan shaxs (bitta umumiy). Admin web Sozlamalarda ism-familiya
+   va imzo rasmini o'zgartiradi; o'chirib bo'lmaydi (ism bo'sh bo'lmaydi, imzo faqat almashtiriladi). Agent imzolaganda
+   shu paytdagi ism va imzo hujjatga nusxalanadi — keyingi o'zgarish imzolangan dalolatnomalarga ta'sir qilmaydi. */
+const TOP_NOMI = 'dalolatnoma_topshiruvchi';
+const TOP_IMZO = 'dalolatnoma_topshiruvchi_imzo';
+const TOP_STANDART = 'Boltayev Xurshidbek';
+
+async function topshiruvchi(t) {
+  const rows = await SozlamaModel.findAll({ where: { kalit: [TOP_NOMI, TOP_IMZO] }, raw: true, ...(t ? { transaction: t } : {}) });
+  const m = Object.fromEntries(rows.map(r => [r.kalit, r.qiymat]));
+  return { nomi: String(m[TOP_NOMI] || '').trim() || TOP_STANDART, imzo: String(m[TOP_IMZO] || '').trim() || null };
+}
+
+/** Admin: { nomi?, imzo? } — imzo: yuklangan rasm yo'li (/uploads/...). Bo'sh ism yoki imzoni o'chirish — 400 */
+async function topshiruvchiYoz({ nomi, imzo } = {}) {
+  const yoz = [];
+  if (nomi !== undefined) {
+    if (nomi !== null && typeof nomi === 'object') throw new HttpException(400, "Ism-familiya matn bo'lishi kerak");
+    const s = String(nomi ?? '').replace(/\s+/g, ' ').trim();
+    if (s.length < 3) throw new HttpException(400, "Topshiruvchining ism-familiyasini yozing (o'chirib bo'lmaydi)");
+    if (s.length > 120) throw new HttpException(400, 'Ism-familiya juda uzun (120 belgigacha)');
+    yoz.push([TOP_NOMI, s, 'Yuk dalolatnomasi topshiruvchisi (ism-familiya)']);
+  }
+  if (imzo !== undefined) {
+    const y = String(imzo ?? '').trim();
+    if (!y) throw new HttpException(400, "Imzoni o'chirib bo'lmaydi — faqat yangisiga almashtiriladi");
+    if (!/^\/uploads\/[\w./-]+\.(png|jpe?g|webp)$/i.test(y) || y.includes('..')) throw new HttpException(400, "Imzo rasm bo'lishi kerak (png/jpg/webp)");
+    yoz.push([TOP_IMZO, y, 'Yuk dalolatnomasi topshiruvchisi imzosi (rasm)']);
+  }
+  if (!yoz.length) throw new HttpException(400, "O'zgartirish uchun ism-familiya yoki imzo yuboring");
+  await sequelize.transaction(async (transaction) => {
+    for (const [kalit, qiymat, izoh] of yoz) {
+      const [row] = await SozlamaModel.findOrCreate({ where: { kalit }, defaults: { qiymat, izoh }, transaction });
+      await row.update({ qiymat }, { transaction });
+    }
+  });
+  return topshiruvchi();
+}
+
 async function imzoMajburiy(t) {
   const s = await SozlamaModel.findByPk(KALIT, t ? { transaction: t } : {});
   return !!s && String(s.qiymat) === '1';
@@ -74,8 +113,10 @@ async function imzola(agent, { docId, imzo, mobilId }) {
     if (h.imzo_holat === 'imzolangan') return { hujjat: h, takror: true };
     if (h.imzo_holat === 'rad_etildi') throw new HttpException(400, 'Siz bu yuklashni rad etgansiz — omborchi tuzatishini kuting');
     if (!imzo) throw new HttpException(400, 'Imzo majburiy');
+    const top = await topshiruvchi(t);
     await h.update({
       imzo_holat: 'imzolangan', agent_imzo: imzo, imzo_vaqt: new Date(), imzo_mobil_id: mobilId || null,
+      topshiruvchi_nomi: top.nomi, topshiruvchi_imzo: top.imzo,
       agent_qabul_vaqt: h.agent_qabul_vaqt || new Date(), agent_rad_sababi: null,
     }, { transaction: t });
     return { hujjat: h, takror: false };
@@ -165,8 +206,14 @@ async function tuzat(hujjatId, qatorlarRaw, user) {
   });
 }
 
-/** Dalolatnoma (web ko'rish / chop etish, mobil) */
-function dalolatnoma(h, { firma = null } = {}) {
+/** Hujjatdagi topshiruvchi: imzolangan bo'lsa — o'sha paytdagi nusxa, aks holda hozirgi sozlama ([joriy]) */
+function hujjatTopshiruvchi(h, joriy) {
+  if (h.imzo_holat === 'imzolangan' && h.topshiruvchi_nomi) return { nomi: h.topshiruvchi_nomi, imzo: h.topshiruvchi_imzo || null };
+  return joriy || { nomi: TOP_STANDART, imzo: null };
+}
+
+/** Dalolatnoma (web ko'rish / chop etish, mobil). [topshiruvchi] — hozirgi sozlama (topshiruvchi()) */
+function dalolatnoma(h, { firma = null, topshiruvchi: joriy = null } = {}) {
   const qatorlar = (h.qatorlar || []).filter(q => n(q.dona) > EPS).map((q, i) => ({
     tartib: i + 1, tovar_id: q.tovar_id, tovar_nomi: q.tovar_nomi, turkum: q.turkum || null,
     dona: r3(q.dona), blok: r3(q.blok), narx: n(q.narx), summa: n(q.summa),
@@ -178,10 +225,11 @@ function dalolatnoma(h, { firma = null } = {}) {
     imzo_holat: h.imzo_holat || null,
     agent_imzo: h.agent_imzo || null, imzo_vaqt: h.imzo_vaqt || null,
     agent_rad_sababi: h.agent_rad_sababi || null,
+    topshiruvchi: hujjatTopshiruvchi(h, joriy),
     izoh: h.izoh || null,
     jami_dona: r3(h.jami_dona), jami_summa: n(h.jami_summa),
     qatorlar, firma,
   };
 }
 
-module.exports = { imzoMajburiy, imzoMajburiyYoz, imzolanmaganlar, sotuvBlokTekshir, tasdiqdaBelgila, imzola, radEt, tuzat, dalolatnoma, KALIT };
+module.exports = { topshiruvchi, topshiruvchiYoz, hujjatTopshiruvchi, TOP_STANDART, imzoMajburiy, imzoMajburiyYoz, imzolanmaganlar, sotuvBlokTekshir, tasdiqdaBelgila, imzola, radEt, tuzat, dalolatnoma, KALIT };
