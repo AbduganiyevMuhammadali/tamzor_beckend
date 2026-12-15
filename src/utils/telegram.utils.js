@@ -118,6 +118,21 @@ async function sozlamaYoz(body) {
 }
 
 /* ── Qat'iy tekshiruv va yuborish ───────────────────────── */
+/** Fayl yuborish (sendDocument, multipart) */
+async function apiFayl(metod, maydonlar, { nom, buf, turi = 'application/pdf', maydon = 'document' }, { timeoutMs = 30000 } = {}) {
+  const fd = new FormData();
+  for (const [k, v] of Object.entries(maydonlar)) if (v !== undefined && v !== null) fd.append(k, String(v));
+  fd.append(maydon, new Blob([buf], { type: turi }), nom);
+  const r = await fetch(`${apiUrl()}/bot${token()}/${metod}`, { method: 'POST', body: fd, signal: AbortSignal.timeout(timeoutMs) });
+  const j = await r.json().catch(() => ({}));
+  if (!j.ok) {
+    const e = new Error(j.description || `Telegram ${metod}: ${r.status}`);
+    e.tgKod = j.error_code || r.status; e.tgTavsif = j.description || '';
+    throw e;
+  }
+  return j.result;
+}
+
 const ULANMAGAN = (nomi) => `${nomi ? `"${nomi}" ` : 'Mijoz '}Telegram botga ulanmagan — mijoz botni o'z telefon raqami bilan /start qilishi kerak. Amal saqlanmadi`;
 const BLOKLAGAN = (nomi) => `${nomi ? `"${nomi}" ` : 'Mijoz '}botni bloklagan yoki Telegram akkaunti o'chirilgan — xabar yetkazilmadi, amal saqlanmadi`;
 
@@ -144,20 +159,23 @@ async function ulanishTekshir(mijozId, { t = null, mijozNomi = null } = {}) {
 
 /** Xabarni yuboradi. Kamida bitta chatga yetsa — OK; bloklagan chatlar 'bloklangan' bo'ladi.
     qatiy: hech biriga yetmasa — throw (amal tranzaksiyasi qaytadi). */
-async function yubor(links, matn, { tur, mijozId, kim = null, qatiy = true, mijozNomi = null }) {
+async function yubor(links, matn, { tur, mijozId, kim = null, qatiy = true, mijozNomi = null, fayl = null }) {
   let yetdi = 0, oxirgiXato = null, tarmoq = false;
+  const jurnal = fayl ? `${matn}\n[📎 ${fayl.nom}]` : matn;
   for (const l of links) {
     try {
-      await api('sendMessage', { chat_id: l.chat_id, text: matn, disable_web_page_preview: true });
+      // 2026-12-15: chek PDF fayl bo'lib boradi (matn — fayl izohi)
+      if (fayl) await apiFayl('sendDocument', { chat_id: l.chat_id, caption: matn.slice(0, 1024) }, fayl);
+      else await api('sendMessage', { chat_id: l.chat_id, text: matn, disable_web_page_preview: true });
       yetdi++;
       await MijozTelegramModel.update({ oxirgi_xabar: new Date(), xato: null }, { where: { id: l.id } });
-      await TelegramXabarModel.create({ mijoz_id: mijozId, chat_id: l.chat_id, tur, matn, holat: 'yuborildi', kim });
+      await TelegramXabarModel.create({ mijoz_id: mijozId, chat_id: l.chat_id, tur, matn: jurnal, holat: 'yuborildi', kim });
     } catch (e) {
       oxirgiXato = e;
       const bloklangan = e.tgKod === 403 || (e.tgKod === 400 && /chat not found|user is deactivated/i.test(e.tgTavsif || ''));
       if (bloklangan) await MijozTelegramModel.update({ holat: 'bloklangan', xato: String(e.tgTavsif || e.message).slice(0, 255) }, { where: { id: l.id } });
       else tarmoq = true;
-      await TelegramXabarModel.create({ mijoz_id: mijozId, chat_id: l.chat_id, tur, matn, holat: 'xato', xato: String(e.tgTavsif || e.message).slice(0, 255), kim }).catch(() => {});
+      await TelegramXabarModel.create({ mijoz_id: mijozId, chat_id: l.chat_id, tur, matn: jurnal, holat: 'xato', xato: String(e.tgTavsif || e.message).slice(0, 255), kim }).catch(() => {});
     }
   }
   if (!yetdi && qatiy) {
@@ -184,13 +202,24 @@ async function xabar(mijozId, tur, matn, { t = null, kim = null, mijozNomi = nul
   const tay = await tayyorla(mijozId, tur, { t, mijozNomi });
   if (!tay) return 0;
   const { links, qatiy } = tay;
-  let nomi = mijozNomi;
-  if (!nomi) {
-    const [r] = await sequelize.query('SELECT nomi FROM mijoz WHERE id = :id', { replacements: { id: mijozId }, type: sequelize.QueryTypes.SELECT, ...(t ? { transaction: t } : {}) });
-    nomi = r ? r.nomi : '';
+  const [r] = await sequelize.query('SELECT nomi, telefon FROM mijoz WHERE id = :id', { replacements: { id: mijozId }, type: sequelize.QueryTypes.SELECT, ...(t ? { transaction: t } : {}) });
+  const nomi = mijozNomi || (r ? r.nomi : '');
+  const store = { mijoz: nomi, telefon: r ? r.telefon : '' };
+  let m = typeof matn === 'function' ? await kontekst.run(store, () => matn()) : matn;
+  // 2026-12-15: sotuv / to'lov / vozvrat / almashtirish — chek PDF fayl, izohida qisqa matn.
+  // PDF yasashda xato bo'lsa — avvalgidek to'liq matn (amal chek tufayli to'xtamaydi).
+  let fayl = null;
+  if (store.chek) {
+    try {
+      const C = require('./chekPdf.utils');
+      const chek = { ...store.chek, mijoz: nomi, mijozTel: store.telefon || '', sotuvchi: store.chek.sotuvchi || '' };
+      fayl = { nom: C.faylNomi(chek), buf: await C.chekPdf(chek) };
+      m = store.chek.izoh;
+    } catch (e) {
+      console.error('[telegram] chek PDF:', e.message);
+    }
   }
-  const m = typeof matn === 'function' ? await kontekst.run({ mijoz: nomi }, () => matn()) : matn;
-  return yubor(links, m, { tur, mijozId, kim, qatiy, mijozNomi });
+  return yubor(links, m, { tur, mijozId, kim, qatiy, mijozNomi, fayl });
 }
 
 /** Yumshoq: xato hech qachon tashlanmaydi (admin amallari, tranzaksiyadan keyin) */
@@ -374,7 +403,17 @@ const qarzQatori = (balans) => {
   return b < -0.5 ? `Umumiy qarzingiz: ${sum(-b)}` : b > 0.5 ? `Sizning haqingiz: ${sum(b)}` : 'Qarzingiz yo\'q ✅';
 };
 
+/** Builder ichida: shu xabar uchun chek (xabar() PDF qilib yuboradi). izoh — fayl ostidagi qisqa matn */
+function chekQoy(chek, izoh) {
+  const k = kontekst.getStore();
+  if (k) k.chek = { ...chek, izoh };
+}
+const chekQatorlar = (qq) => (qq || []).map(q => ({ nomi: q.tovar_nomi || q.tovar || 'Tovar', dona: n(q.jami_dona ?? q.dona), narx: n(q.narx), summa: q.summa !== undefined ? n(q.summa) : n(q.jami_dona ?? q.dona) * n(q.narx), yaroqli: q.yaroqli }));
+
 async function sotuvMatni({ ariza, qatorlar, balans, xodim, plastik = 0, naqd = 0, mijoz = null }) {
+  chekQoy({ tur: 'sotuv', raqam: ariza.raqam || '', sana: ariza.yetkazilgan_sana || ariza.createdAt || new Date(), sotuvchi: xodim || '',
+    qatorlar: chekQatorlar(qatorlar), chegirma: n(ariza.chegirma_summa), naqd: n(naqd), plastik: n(plastik), tolovSana: ariza.tolov_sana || null, balans },
+  `🧾 Xarid: ${ariza.raqam || ''}\nJami: ${sum(ariza.jami_summa)}\n${qarzQatori(balans)}`);
   const qq = (qatorlar || []).filter(q => n(q.jami_dona ?? q.dona) > 0).slice(0, 40)
     .map(q => `• ${q.tovar_nomi || 'Tovar'} — ${son(q.jami_dona ?? q.dona)} × ${sum(q.narx)} = ${sum(q.summa)}`);
   const jami = n(ariza.jami_summa);
@@ -393,6 +432,8 @@ async function sotuvMatni({ ariza, qatorlar, balans, xodim, plastik = 0, naqd = 
 }
 
 async function tolovMatni({ naqd = 0, plastik = 0, balans, xodim, sana, mijoz = null }) {
+  chekQoy({ tur: 'tolov', raqam: '', sana: sana || new Date(), sotuvchi: xodim || '', naqd: n(naqd), plastik: n(plastik), balans },
+    `💵 To'lov qabul qilindi: ${sum(n(naqd) + n(plastik))}${n(plastik) > 0.5 ? ' (karta — tasdiq kutilmoqda)' : ''}\n${qarzQatori(balans)}`);
   return render('tolov', {
     sana: sanaMatn(sana), xodim: xodim || '', naqd: n(naqd) > 0.5 ? sum(naqd) : '', karta: n(plastik) > 0.5 ? sum(plastik) : '',
     summa: sum(n(naqd) + n(plastik)), balans, mijoz: mijoz || '',
@@ -400,6 +441,8 @@ async function tolovMatni({ naqd = 0, plastik = 0, balans, xodim, sana, mijoz = 
 }
 
 async function vozvratMatni({ raqam, qatorlar, summa, usul, balans, xodim, sana, mijoz = null }) {
+  chekQoy({ tur: 'vozvrat', raqam: '', asosRaqam: raqam || '', sana: sana || new Date(), sotuvchi: xodim || '', qatorlar: chekQatorlar(qatorlar), summa: n(summa), usul, balans },
+    `↩️ Vozvrat (${raqam || ''} chekidan): ${sum(summa)} — ${usul === 'naqd' ? 'naqd qaytarildi' : 'qarzingizdan ayirildi'}\n${qarzQatori(balans)}`);
   const qq = (qatorlar || []).slice(0, 40).map(q => `• ${q.tovar_nomi || q.tovar || 'Tovar'} — ${son(q.dona)}${q.yaroqli === false ? ' (yaroqsiz)' : ''}`);
   return render('vozvrat', {
     raqam: raqam || '', sana: sanaMatn(sana), xodim: xodim || '', tovarlar: qq.join('\n'), summa: sum(summa),
@@ -408,6 +451,9 @@ async function vozvratMatni({ raqam, qatorlar, summa, usul, balans, xodim, sana,
 }
 
 async function almashtirishMatni({ raqam, aslRaqam, xodim, sana, balans, qaytgan, yangi, qaytganSumma, yangiSumma, farq, usul }) {
+  chekQoy({ tur: 'almashtirish', raqam, asosRaqam: aslRaqam || '', sana: sana || new Date(), sotuvchi: xodim || '', qaytgan: chekQatorlar(qaytgan), yangi: chekQatorlar(yangi),
+    qaytganSumma: n(qaytganSumma), yangiSumma: n(yangiSumma), farq: n(farq), usul, balans },
+  `🔄 Tovar almashtirildi: ${raqam} (${aslRaqam || ''} chekidan)\n${qarzQatori(balans)}`);
   const d = n(farq);
   const farqMatni = Math.abs(d) < 0.5 ? "Farq yo'q"
     : d > 0 ? `Farq ${sum(d)} — ${usul === 'naqd' ? "naqd to'landi" : 'qarzingizga yozildi'}`

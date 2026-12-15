@@ -625,7 +625,7 @@ async function qaytarishYoz({ agent, sorov, mobilId, vaqt, t, borini = null, tel
         const mb = await MijozModel.findByPk(mijoz.id, { attributes: ['balans'], transaction: t });
         return TG.vozvratMatni({
           raqam: ariza.raqam, summa: kamaydi, usul: sorov.tolov, balans: mb ? mb.balans : 0, xodim: agent.fullname, sana: vaqt,
-          qatorlar: await TG.nomlarniToldir(bolaklar.map(b => ({ tovar_id: b.qator.tovar_id, tovar_nomi: b.qator.tovar_nomi, dona: b.dona, yaroqli: b.yaroqli })), t),
+          qatorlar: await TG.nomlarniToldir(bolaklar.map(b => ({ tovar_id: b.qator.tovar_id, tovar_nomi: b.qator.tovar_nomi, narx: b.qator.narx, dona: b.dona, yaroqli: b.yaroqli })), t),
         });
       }, { t, mijozNomi: mijoz.nomi, kim: `${agent.diller ? 'Diller' : 'Agent'}: ${agent.fullname}` });
     }
@@ -1149,7 +1149,7 @@ class MobileAvtolavkaController {
           const yq = await ArizaQatorModel.findAll({ where: { ariza_id: ariza.id }, raw: true, transaction: t });
           return TG.almashtirishMatni({
             raqam: alm.raqam, aslRaqam: q.ariza.raqam, xodim: agent.fullname, sana: vaqt, balans: mb ? mb.balans : 0,
-            qaytgan: await TG.nomlarniToldir(q.bolaklar.map(x => ({ tovar_id: x.qator.tovar_id, tovar_nomi: x.qator.tovar_nomi, dona: x.dona, yaroqli: x.yaroqli })), t),
+            qaytgan: await TG.nomlarniToldir(q.bolaklar.map(x => ({ tovar_id: x.qator.tovar_id, tovar_nomi: x.qator.tovar_nomi, narx: x.qator.narx, dona: x.dona, yaroqli: x.yaroqli })), t),
             yangi: await TG.nomlarniToldir(yq, t), qaytganSumma: qaytgan, yangiSumma: n(ariza.jami_summa), farq: n(alm.farq), usul: farqUsul,
           });
         }, { t, mijozNomi: q.mijoz.nomi, kim: `Agent: ${agent.fullname}` });
