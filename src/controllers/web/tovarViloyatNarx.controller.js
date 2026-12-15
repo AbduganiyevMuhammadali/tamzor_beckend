@@ -11,6 +11,14 @@
  *   - null / 0 / '' — shu narx tozalanadi; ikkala narx ham bo'sh bo'lsa qator o'chiriladi;
  *   - narx: 0..1e12 son (raqamli satr ham qabul qilinadi), 2 xonagacha yaxlitlanadi;
  *   - noma'lum maydon, takroriy id, mavjud bo'lmagan viloyat/tovar → 400.
+ *
+ * AGENT NARXI (2026-12-15): viloyat jadvalida shu viloyatning faol agentlari (dillerlar emas) va har tovar uchun
+ * agentning alohida narxi. Agent narxi bo'sh — viloyat umumiy narxi ishlaydi.
+ *   GET  …?territoriya_id → qo'shimcha: agentlar: [{ id, fullname }], data[].agent_narxlar: { [agent_id]: { narx, updatedAt, user_nomi } }
+ *   PUT  /tovar/viloyat-narxlari/:territoriyaId → { narxlar?: [...], agent_narxlar?: [{ agent_id, tovar_id, narx }] }
+ *        narx null / 0 / '' — agent narxi o'chiriladi (viloyat narxiga qaytadi). Agent shu viloyatda, faol va diller
+ *        bo'lmasligi shart. Ikkalasi bitta tranzaksiyada saqlanadi → { saqlandi, agent_saqlandi }.
+ *
  * Narx saqlangan zahoti amal qiladi (sotuvda ishlatiladi: utils/narx.utils agentNarxXaritasi).
  * Har qatorda updatedAt va kim o'zgartirgani (user_id, user_nomi) saqlanadi.
  */
@@ -20,6 +28,8 @@ const HttpException = require('../../utils/HttpException.utils');
 const TovarModel = require('../../models/tovar.model');
 const TerritoriyaModel = require('../../models/territoriya.model');
 const TovarViloyatNarxModel = require('../../models/tovarViloyatNarx.model');
+const TovarAgentNarxModel = require('../../models/tovarAgentNarx.model');
+const AgentModel = require('../../models/agent.model');
 
 const MAX_NARX = 1e12;
 const MAX_QATOR = 2000;
@@ -44,10 +54,11 @@ function narxOl(v, nomi, kim) {
 }
 
 /* So'rov tanasini tekshiradi → [{ id, chakana_narx?, optom_narx? }] (id — idKalit qiymati) */
-function tananiTekshir(body, idKalit) {
+function tananiTekshir(body, idKalit, { qoshimcha = [] } = {}) {
   if (!body || typeof body !== 'object' || Array.isArray(body)) throw new HttpException(400, "So'rov tanasi { narxlar: [...] } bo'lishi kerak");
-  const ortiqcha = Object.keys(body).filter(k => k !== 'narxlar');
+  const ortiqcha = Object.keys(body).filter(k => k !== 'narxlar' && !qoshimcha.includes(k));
   if (ortiqcha.length) throw new HttpException(400, `Noma'lum maydon: ${ortiqcha.join(', ')}`);
+  if (qoshimcha.length && body.narxlar === undefined) return [];
   if (!Array.isArray(body.narxlar)) throw new HttpException(400, "narxlar — massiv bo'lishi kerak");
   if (body.narxlar.length > MAX_QATOR) throw new HttpException(400, `Bir so'rovda ko'pi bilan ${MAX_QATOR} ta qator`);
   const korilgan = new Set();
@@ -62,6 +73,60 @@ function tananiTekshir(body, idKalit) {
     korilgan.add(id);
     if (q.chakana_narx === undefined && q.optom_narx === undefined) throw new HttpException(400, `${kim}: chakana_narx yoki optom_narx kerak`);
     return { id, chakana_narx: narxOl(q.chakana_narx, 'chakana_narx', kim), optom_narx: narxOl(q.optom_narx, 'optom_narx', kim) };
+  });
+}
+
+/* 2026-12-15: agent narxlari tanasi → [{ agent_id, tovar_id, narx (null — o'chirish) }] */
+function agentNarxTekshir(raw) {
+  if (raw === undefined) return [];
+  if (!Array.isArray(raw)) throw new HttpException(400, "agent_narxlar — massiv bo'lishi kerak");
+  if (raw.length > MAX_QATOR) throw new HttpException(400, `Bir so'rovda ko'pi bilan ${MAX_QATOR} ta agent narxi`);
+  const korilgan = new Set();
+  return raw.map((q, i) => {
+    const kim = `agent_narxlar[${i}]`;
+    if (!q || typeof q !== 'object' || Array.isArray(q)) throw new HttpException(400, `${kim} — obyekt bo'lishi kerak`);
+    const nom = Object.keys(q).filter(k => !['agent_id', 'tovar_id', 'narx'].includes(k));
+    if (nom.length) throw new HttpException(400, `${kim}: noma'lum maydon: ${nom.join(', ')}`);
+    const agent_id = butun(q.agent_id), tovar_id = butun(q.tovar_id);
+    if (!agent_id) throw new HttpException(400, `${kim}: agent_id noto'g'ri`);
+    if (!tovar_id) throw new HttpException(400, `${kim}: tovar_id noto'g'ri`);
+    if (q.narx === undefined) throw new HttpException(400, `${kim}: narx kerak (o'chirish uchun null)`);
+    const k = `${agent_id}:${tovar_id}`;
+    if (korilgan.has(k)) throw new HttpException(400, `${kim}: agent ${agent_id} / tovar ${tovar_id} takrorlangan`);
+    korilgan.add(k);
+    return { agent_id, tovar_id, narx: narxOl(q.narx, 'narx', kim) };
+  });
+}
+
+/* Agent narxlarini saqlash (tranzaksiya ichida) */
+async function agentSaqla(qatorlar, user, transaction) {
+  if (!qatorlar.length) return 0;
+  const userId = user ? user.id : null;
+  const userNomi = user ? (user.fullname || user.username || null) : null;
+  const borlar = await TovarAgentNarxModel.findAll({
+    where: { [Op.or]: qatorlar.map(j => ({ tovar_id: j.tovar_id, agent_id: j.agent_id })) },
+    transaction, lock: transaction.LOCK.UPDATE,
+  });
+  const bor = new Map(borlar.map(r => [`${r.agent_id}:${r.tovar_id}`, r]));
+  for (const j of qatorlar) {
+    const r = bor.get(`${j.agent_id}:${j.tovar_id}`);
+    if (j.narx == null) { if (r) await r.destroy({ transaction }); continue; }
+    if (r) {
+      r.narx = j.narx; r.user_id = userId; r.user_nomi = userNomi;
+      r.changed('updatedAt', true);
+      await r.save({ transaction });
+    } else {
+      await TovarAgentNarxModel.create({ tovar_id: j.tovar_id, agent_id: j.agent_id, narx: j.narx, user_id: userId, user_nomi: userNomi }, { transaction });
+    }
+  }
+  return qatorlar.length;
+}
+
+/* Viloyatning narx qo'yiladigan agentlari: faol, diller emas */
+function viloyatAgentlari(territoriyaId, transaction) {
+  return AgentModel.findAll({
+    where: { territoriya_id: territoriyaId, diller: false, faol: true },
+    attributes: ['id', 'fullname'], order: [['fullname', 'ASC'], ['id', 'ASC']], raw: true, ...(transaction ? { transaction } : {}),
   });
 }
 
@@ -174,14 +239,26 @@ class TovarViloyatNarxController {
       ? await TovarViloyatNarxModel.findAll({ where: { territoriya_id: vil.id, tovar_id: rows.map(r => r.id) } })
       : [];
     const by = new Map(narxlar.map(r => [r.tovar_id, r]));
+    // 2026-12-15: agentlar va ularning alohida narxlari
+    const agentlar = await viloyatAgentlari(vil.id);
+    const aNarx = agentlar.length && rows.length
+      ? await TovarAgentNarxModel.findAll({ where: { agent_id: agentlar.map(a => a.id), tovar_id: rows.map(r => r.id) } })
+      : [];
+    const aBy = new Map();
+    for (const r of aNarx) {
+      if (!aBy.has(r.tovar_id)) aBy.set(r.tovar_id, {});
+      aBy.get(r.tovar_id)[r.agent_id] = { narx: r.narx, updatedAt: r.updatedAt, user_nomi: r.user_nomi };
+    }
     res.send({
       territoriya: { id: vil.id, nomi: vil.nomi },
+      agentlar: agentlar.map(a => ({ id: a.id, fullname: a.fullname })),
       data: rows.map(t => {
         const r = by.get(t.id);
         return {
           tovar_id: t.id, nomi: t.nomi, turkum: t.turkum || null,
           chakana_narx: r ? r.chakana_narx : null, optom_narx: r ? r.optom_narx : null,
           updatedAt: r ? r.updatedAt : null,
+          agent_narxlar: aBy.get(t.id) || {},
         };
       }),
       page, limit, jami: count,
@@ -191,9 +268,11 @@ class TovarViloyatNarxController {
   /* PUT /tovar/viloyat-narxlari/:territoriyaId  { narxlar: [{ tovar_id, chakana_narx, optom_narx }] } → { saqlandi } */
   viloyatSaqla = async (req, res) => {
     const vil = await viloyatOl(req.params.territoriyaId, 'territoriyaId');
-    const qatorlar = tananiTekshir(req.body, 'tovar_id');
-    const saqlandi = await sequelize.transaction(async (t) => {
-      const ids = qatorlar.map(q => q.id);
+    const qatorlar = tananiTekshir(req.body, 'tovar_id', { qoshimcha: ['agent_narxlar'] });
+    const agentQ = agentNarxTekshir(req.body.agent_narxlar);
+    if (!qatorlar.length && !agentQ.length) throw new HttpException(400, "narxlar yoki agent_narxlar bo'sh");
+    const natija = await sequelize.transaction(async (t) => {
+      const ids = [...new Set([...qatorlar.map(q => q.id), ...agentQ.map(q => q.tovar_id)])];
       if (ids.length) {
         const tovarlar = await TovarModel.findAll({ where: { id: ids }, attributes: ['id', 'nomi', 'turi'], raw: true, transaction: t });
         const by = new Map(tovarlar.map(x => [x.id, x]));
@@ -202,9 +281,16 @@ class TovarViloyatNarxController {
         const xom = tovarlar.filter(x => x.turi === 'xom_ashyo');
         if (xom.length) throw new HttpException(400, `Xom ashyoga narx qo'yilmaydi: ${xom.map(x => `"${x.nomi}"`).join(', ')}`);
       }
-      return saqla(qatorlar.map(q => ({ tovar_id: q.id, territoriya_id: vil.id, chakana_narx: q.chakana_narx, optom_narx: q.optom_narx })), req.currentUser, t);
+      if (agentQ.length) {
+        const ruxsat = new Set((await viloyatAgentlari(vil.id, t)).map(a => a.id));
+        const yot = [...new Set(agentQ.map(q => q.agent_id).filter(id => !ruxsat.has(id)))];
+        if (yot.length) throw new HttpException(400, `Agent ${yot.join(', ')}: bu viloyatning faol agenti emas (diller yoki boshqa viloyat) — narx qo'yilmaydi`);
+      }
+      const saqlandi = await saqla(qatorlar.map(q => ({ tovar_id: q.id, territoriya_id: vil.id, chakana_narx: q.chakana_narx, optom_narx: q.optom_narx })), req.currentUser, t);
+      const agent_saqlandi = await agentSaqla(agentQ, req.currentUser, t);
+      return { saqlandi, agent_saqlandi };
     });
-    res.send({ saqlandi });
+    res.send(natija);
   };
 }
 

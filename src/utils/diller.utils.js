@@ -574,6 +574,33 @@ async function qaytarish(dillerIdRaw, b, user) {
 /* ── O'qish (web) ─────────────────────────────────────── */
 const terJson = d => (d.territoriya ? { id: d.territoriya.id, nomi: d.territoriya.nomi } : null);
 
+/* 2026-12-15: BARCHA DILLER OMBORLARI (web "Dillerlar → Omborlar"): har diller — sotiladigan va brak ombori qoldig'i.
+   ?territoriya_id, ?qidiruv, ?faol=true|false; bo'sh omborli dillerlar ham chiqadi (?bosh=false — faqat tovari borlar). */
+async function omborlarRoyxat(q = {}) {
+  const where = { diller: true };
+  if (q.territoriya_id !== undefined && q.territoriya_id !== '') where.territoriya_id = idOl(q.territoriya_id, 'territoriya_id');
+  if (q.qidiruv) where.fullname = { [Op.like]: `%${String(q.qidiruv).trim()}%` };
+  if (q.faol === 'true' || q.faol === 'false') where.faol = q.faol === 'true';
+  const dillerlar = await AgentModel.findAll({ where, include: [{ model: TerritoriyaModel, as: 'territoriya', attributes: ['id', 'nomi'] }], order: [['fullname', 'ASC']] });
+  const shakl = (nomi, tovarlar) => ({
+    nomi,
+    tovarlar: tovarlar.map(x => ({ ...x, summa: r2(x.dona * x.narx) })),
+    jami_dona: Math.round(tovarlar.reduce((s, x) => s + x.dona, 0) * 1000) / 1000,
+    jami_summa: r2(tovarlar.reduce((s, x) => s + x.dona * x.narx, 0)),
+  });
+  const data = [];
+  for (const d of dillerlar) {
+    const [o, b] = await Promise.all([dillerOmbor(d), dillerOmbor(d, null, { brak: true })]);
+    const ombor = shakl(dillerOmbori(d.fullname), o), brak = shakl(dillerBrakOmbori(d.fullname), b);
+    if (q.bosh === 'false' && !o.length && !b.length) continue;
+    data.push({ diller_id: d.id, fullname: d.fullname, territoriya: terJson(d), faol: !!d.faol, ombor, brak_ombor: brak });
+  }
+  return {
+    data,
+    jami: { soni: data.length, dona: Math.round(data.reduce((s, x) => s + x.ombor.jami_dona, 0) * 1000) / 1000, summa: r2(data.reduce((s, x) => s + x.ombor.jami_summa, 0)) },
+  };
+}
+
 async function royxat(q = {}) {
   const where = { diller: true };
   if (q.territoriya_id !== undefined && q.territoriya_id !== '') where.territoriya_id = idOl(q.territoriya_id, 'territoriya_id');
@@ -870,6 +897,6 @@ async function mobilHolat(diller, sana, mashina, { lokalKun, tzOffset }) {
 module.exports = {
   DILLER_OMBOR_EMAS, DILLER_MIJOZ_EMAS, dillerMijozEmasWhere,
   dillerOl, dillerQarz, dillerQarzlari, dillerQarzdorlar, DILLER_MUDDAT_KUN, dillerOmbor, dillerOmborJami, oxirgiNarxlar, omborQoldiq, bayroqTekshir,
-  berish, tolov, qaytarish, royxat, karta, hujjatlarRoyxat, hujjatBitta, sotuvlar, mijozlar,
+  berish, tolov, qaytarish, royxat, omborlarRoyxat, karta, hujjatlarRoyxat, hujjatBitta, sotuvlar, mijozlar,
   narxlarOl, narxlarSaqla, mobilBlok, mobilSotuv, mobilTolov, mobilHolat,
 };

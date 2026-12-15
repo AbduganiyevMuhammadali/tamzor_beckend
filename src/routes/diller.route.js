@@ -13,6 +13,7 @@ const TOVAR = ruxsat.biri([['avtolavka', 'create'], ['ombor', 'edit']]);
 const PUL = ruxsat.biri([['moliya', ['create', 'approve']]]);
 
 router.get('/',                auth(), OQISH, h(c.royxat));
+router.get('/omborlar',        auth(), OQISH, h(c.omborlar));   // 2026-12-15: barcha diller omborlari
 router.get('/hujjat/:hid',     auth(), OQISH, h(c.hujjat));
 router.get('/:id',             auth(), OQISH, h(c.karta));
 router.get('/:id/hujjatlar',   auth(), OQISH, h(c.hujjatlar));

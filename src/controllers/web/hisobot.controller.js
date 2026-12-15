@@ -14,6 +14,7 @@ const { dostavchiTopshir } = require('../../utils/dostavchiInkassatsiya.utils');
 const { Op, fn, col, literal } = require('sequelize');
 const sequelize = require('../../db/db-sequelize');
 const { tannarxXaritasi } = require('../../utils/tahlil.utils');
+const { omborTuri, brakOmboriMi } = require('../../utils/ombor.utils');   // 2026-12-15: kompaniya / agent omborlarini ajratish
 const { tzOffset, kunKey, KOCHIRISH_MANBA } = require('../../utils/tahlil.utils');
 
 /* Ichki ko'chirishlar (avtolavka yuklash/qabul, tur o'zgarishi, agentdan agentga — tahlil.utils
@@ -524,6 +525,8 @@ class HisobotController {
       const qoldiqSumma = qoldiqDona * Number(kj.kirim_narx || 0);
       return {
         ombor,
+        ombor_turi:  omborTuri(ombor),   // 2026-12-15: 'kompaniya' | 'agent' (diller omborlari bu yerda yo'q — /dillerlar/omborlar)
+        brak:        brakOmboriMi(ombor),
         summa:       Number(k.summa || 0),
         dona:        Number(k.dona  || 0),
         son:         Number(k.son   || 0),
@@ -878,6 +881,8 @@ class HisobotController {
           tovar_nomi:  r.tovar_nomi,
           turkum:      r.turkum     || 'Boshqa',
           ombor:       r.ombor      || 'Asosiy',
+          ombor_turi:  omborTuri(r.ombor),   // 2026-12-15
+          brak:        brakOmboriMi(r.ombor),
           kirim_dona:  r.kirim_dona,
           kirim_blok:  r.kirim_blok,
           kirim_quti:  r.kirim_quti,
@@ -897,6 +902,9 @@ class HisobotController {
         };
       })
       .filter(r => r.qoldiq_dona > 0)
+      // 2026-12-15: ?ombor_turi=kompaniya|agent, ?brak=true|false
+      .filter(r => !req.query.ombor_turi || r.ombor_turi === req.query.ombor_turi)
+      .filter(r => req.query.brak === undefined || req.query.brak === '' || r.brak === (req.query.brak === 'true'))
       .sort((a, b) => b.qoldiq_summa - a.qoldiq_summa);
 
     res.send(result);

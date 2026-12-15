@@ -4,6 +4,7 @@ const D = require('../../utils/diller.utils');
 
 class DillerController {
   royxat = async (req, res) => { res.send(await D.royxat(req.query)); };
+  omborlar = async (req, res) => { res.send(await D.omborlarRoyxat(req.query)); };   // 2026-12-15
   karta = async (req, res) => { res.send(await D.karta(req.params.id)); };
   hujjatlar = async (req, res) => {
     const d = await D.dillerOl(req.params.id, { paranoid: false });

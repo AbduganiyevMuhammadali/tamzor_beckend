@@ -16,6 +16,12 @@
  *   3. aks holda tovar shu agent tomonidan SOTILMAYDI (standart ro'yxat / eski narxga tushmaydi)
  * Viloyati yo'q agent va sklad (agentsiz) sotuvi — yuqoridagi eski qoida (narxXaritasi).
  *
+ * AGENT NARXI (2026-12-15): viloyat narxi ustidan agentning alohida narxi (tovar_agent_narx, faqat agent —
+ * diller emas). Ustunlik: 1) mijoz toifasi ro'yxati → 2) agent narxi → 3) viloyat umumiy narxi → 4) sotilmaydi.
+ *
+ * OPTOM (2026-12-15): optom sotuv yo'q — narx turi har doim 'chakana'. Optom kodi o'chirilmagan, izohga olingan
+ * (mijoz.narx_turi, optom_narx ustunlari bazada qoladi, saqlash/tahrirlash o'zgarmaydi).
+ *
  * SKIDKA (2026-11-27): topilgan narxga mijozning shu tovar skidkasi qo'llanadi (skidka.utils).
  */
 const { NarxRuyxatModel, NarxRuyxatQatorModel } = require('../models/narxRuyxat.model');
@@ -23,6 +29,11 @@ const { MijozModel, MijozKategoriyaModel } = require('../models/mijoz.model');
 const { narxMap } = require('./avtolavka.utils');
 const TovarViloyatNarxModel = require('../models/tovarViloyatNarx.model');
 const TerritoriyaModel = require('../models/territoriya.model');
+const TovarAgentNarxModel = require('../models/tovarAgentNarx.model');
+
+/* 2026-12-15: optom sotuv yo'q — hamma mijoz chakana narxda. Qaytarish uchun: OPTOM_YOQ = false. */
+const OPTOM_YOQ = true;
+const narxTuri = (mijoz) => (OPTOM_YOQ ? 'chakana' : (mijoz && mijoz.narx_turi === 'optom' ? 'optom' : 'chakana'));
 const { xaritagaQoll } = require('./skidka.utils');
 
 async function standartRuyxat(tur) {
@@ -38,7 +49,8 @@ async function mijozRuyxati(mijoz) {
       if (r) return r;
     }
   }
-  return standartRuyxat(mijoz.narx_turi || 'chakana');
+  // 2026-12-15 optom izohda: return standartRuyxat(mijoz.narx_turi || 'chakana');
+  return standartRuyxat(narxTuri(mijoz));
 }
 
 /**
@@ -57,7 +69,8 @@ async function narxXaritasi({ mijozId = null, tovarIds, skidkasiz = false }) {
   } else {
     asosiy = await standartRuyxat('chakana');
   }
-  const tur = mijoz ? (mijoz.narx_turi || 'chakana') : 'chakana';
+  // 2026-12-15 optom izohda: const tur = mijoz ? (mijoz.narx_turi || 'chakana') : 'chakana';
+  const tur = narxTuri(mijoz);
   const standart = await standartRuyxat(tur);
 
   // Ketma-ket tekshiriladigan ro'yxatlar (takrorlanmasin)
@@ -110,6 +123,21 @@ async function viloyatNarxlari(territoriyaId, tovarIds = null) {
   return out;
 }
 
+/** Agentning alohida narxlari: { tovar_id: narx } (faqat > 0). Diller — {} */
+async function agentNarxlari(agent, tovarIds = null) {
+  if (!agent || agent.diller) return {};
+  const where = { agent_id: agent.id };
+  if (tovarIds) {
+    const ids = [...new Set(tovarIds.map(Number))].filter(Boolean);
+    if (!ids.length) return {};
+    where.tovar_id = ids;
+  }
+  const rows = await TovarAgentNarxModel.findAll({ where, attributes: ['tovar_id', 'narx'], raw: true });
+  const out = {};
+  for (const r of rows) { const x = parseFloat(r.narx); if (x > 0) out[r.tovar_id] = x; }
+  return out;
+}
+
 /** Mijoz toifasiga biriktirilgan (faol) narx ro'yxati — standartga tushmaydi. */
 async function toifaRuyxati(mijoz) {
   if (!mijoz || !mijoz.kategoriya_id) return null;
@@ -121,7 +149,7 @@ async function toifaRuyxati(mijoz) {
 /**
  * Agent sotuvi uchun narx xaritasi. Agentda viloyat yo'q bo'lsa — narxXaritasi (eski qoida).
  * @returns {{ ruyxat, narxlar: [{ tovar_id, narx, manba }], viloyat: {id,nomi}|null }}
- *   manba (viloyat rejimida): 'ruyxat' (toifa ro'yxati) | 'viloyat' | 'yoq' (sotilmaydi)
+ *   manba (viloyat rejimida): 'ruyxat' (toifa ro'yxati) | 'agent' (agent narxi) | 'viloyat' | 'yoq' (sotilmaydi)
  */
 async function agentNarxXaritasi({ agent, mijozId = null, tovarIds, skidkasiz = false }) {
   if (!agent || !agent.territoriya_id) {
@@ -131,7 +159,8 @@ async function agentNarxXaritasi({ agent, mijozId = null, tovarIds, skidkasiz = 
   const ids = [...new Set((tovarIds || []).map(Number))].filter(Boolean);
   const viloyat = await TerritoriyaModel.findByPk(agent.territoriya_id, { attributes: ['id', 'nomi'], raw: true });
   const mijoz = mijozId ? await MijozModel.findByPk(mijozId, { attributes: ['id', 'narx_turi', 'kategoriya_id'] }) : null;
-  const tur = mijoz && mijoz.narx_turi === 'optom' ? 'optom' : 'chakana';
+  // 2026-12-15 optom izohda: const tur = mijoz && mijoz.narx_turi === 'optom' ? 'optom' : 'chakana';
+  const tur = narxTuri(mijoz);
   const toifa = await toifaRuyxati(mijoz);
   const toifaNarx = {};
   if (toifa && ids.length) {
@@ -139,8 +168,10 @@ async function agentNarxXaritasi({ agent, mijozId = null, tovarIds, skidkasiz = 
     q.forEach(x => { if (parseFloat(x.narx) > 0) toifaNarx[x.tovar_id] = parseFloat(x.narx); });
   }
   const vil = viloyat ? await viloyatNarxlari(viloyat.id, ids) : {};
+  const agentN = await agentNarxlari(agent, ids);   // 2026-12-15
   const narxlar = ids.map(id => {
     if (toifaNarx[id]) return { tovar_id: id, narx: toifaNarx[id], manba: 'ruyxat' };
+    if (agentN[id]) return { tovar_id: id, narx: agentN[id], manba: 'agent' };
     const v = vil[id] && vil[id][tur];
     return v ? { tovar_id: id, narx: v, manba: 'viloyat' } : { tovar_id: id, narx: 0, manba: 'yoq' };
   });
@@ -152,4 +183,4 @@ async function agentNarxXaritasi({ agent, mijozId = null, tovarIds, skidkasiz = 
   };
 }
 
-module.exports = { standartRuyxat, mijozRuyxati, narxXaritasi, viloyatNarxlari, agentNarxXaritasi };
+module.exports = { standartRuyxat, mijozRuyxati, narxXaritasi, viloyatNarxlari, agentNarxlari, agentNarxXaritasi, OPTOM_YOQ };

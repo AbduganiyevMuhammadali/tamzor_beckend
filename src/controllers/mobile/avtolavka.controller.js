@@ -17,7 +17,7 @@ const { reytingKorinish, qoidalar: reytingQoidalari } = require('../../utils/rey
 const sequelize = require('../../db/db-sequelize');
 const { AvtolavkaHujjatModel, AvtolavkaQatorModel, AvtolavkaKunModel } = require('../../models/avtolavka.model');
 const TovarModel = require('../../models/tovar.model');
-const { narxXaritasi, agentNarxXaritasi, viloyatNarxlari } = require('../../utils/narx.utils');
+const { narxXaritasi, agentNarxXaritasi, viloyatNarxlari, agentNarxlari } = require('../../utils/narx.utils');
 const { MijozModel, MijozKategoriyaModel } = require('../../models/mijoz.model');
 const { MarshrutRejaModel, TashrifModel } = require('../../models/marshrut.model');
 const { NarxRuyxatModel, NarxRuyxatQatorModel } = require('../../models/narxRuyxat.model');
@@ -290,6 +290,11 @@ async function narxSinxron(mijozlar, tovarIds, agent = null) {
   const eski = await narxMap(tovarIds);
   const viloyatId = agent && agent.territoriya_id ? Number(agent.territoriya_id) : null;
   const vil = viloyatId ? await viloyatNarxlari(viloyatId, tovarIds) : {};
+  // 2026-12-15: agentning alohida narxi viloyat chakana narxi o'rniga (ilova bir xil maydondan o'qiydi)
+  if (viloyatId && agent && !agent.diller) {
+    const agentN = await agentNarxlari(agent, tovarIds);
+    for (const [id, narx] of Object.entries(agentN)) vil[id] = { ...(vil[id] || { optom: null }), chakana: narx };
+  }
   const standart = { chakana: null, optom: null };
   ruyxatlar.forEach(r => { if (r.standart && (r.tur === 'chakana' || r.tur === 'optom')) standart[r.tur] = r.id; });
   return {

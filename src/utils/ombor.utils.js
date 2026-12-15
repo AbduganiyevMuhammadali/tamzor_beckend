@@ -74,6 +74,12 @@ function dillerBrakOmbori(nomi) {
 function dillerOmboriMi(ombor) {
   return String(ombor || '').startsWith(DILLER_PREFIKS);
 }
+/** 2026-12-15: ombor turi — web'da alohida ko'rsatish uchun: 'diller' | 'agent' | 'kompaniya' (asosiy, xom ashyo, Brak ombori) */
+function omborTuri(ombor) {
+  if (dillerOmboriMi(ombor)) return 'diller';
+  if (agentOmboriMi(ombor)) return 'agent';
+  return 'kompaniya';
+}
 /** Agent yoki diller: sotiladigan ombori */
 function sotuvOmbori(agent) {
   return agent && agent.diller ? dillerOmbori(agent.fullname) : agentOmbori(agent && agent.fullname);
@@ -86,5 +92,5 @@ function brakOmbori(agent) {
 module.exports = {
   DILLER_PREFIKS, dillerOmbori, dillerBrakOmbori, dillerOmboriMi, sotuvOmbori, brakOmbori,
   ASOSIY_OMBOR, XOM_ASHYO_OMBOR, BRAK_OMBORI, AGENT_PREFIKS, BRAK_SUFFIKS, turOmbori, omborNomi, agentOmbori, agentBrakOmbori,
-  brakOmboriMi, agentOmboriMi, agentNomi,
+  brakOmboriMi, agentOmboriMi, agentNomi, omborTuri,
 };
