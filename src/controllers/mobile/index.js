@@ -130,6 +130,7 @@ module.exports = {
   savdoQaytarish: avtolavka.savdoQaytarish,
   savdoAlmashtirish: avtolavka.savdoAlmashtirish,   // 2026-11-28
   pulTopshirish: avtolavka.pulTopshirish,
+  agentXarajat: avtolavka.agentXarajat,
   dillerNarxlari: avtolavka.dillerNarxlari,
   agentSinxron: avtolavka.agentSinxron,
   buyumHarakat: buyum.buyumHarakat,   // 2026-11-28: buyumlar (mijozga / mijozdan)

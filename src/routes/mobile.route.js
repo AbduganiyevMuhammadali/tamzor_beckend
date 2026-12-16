@@ -130,6 +130,7 @@ router.get('/avtolavkaSinxron',    mobileAuth(), h(c.avtolavkaSinxron));   // 20
 router.post('/savdoQaytarish',     mobileAuth(), h(c.savdoQaytarish));     // sotuvga bog'langan qaytarish
 router.post('/savdoAlmashtirish',  mobileAuth(), h(c.savdoAlmashtirish));   // 2026-11-28: tovar almashtirish
 router.post('/pulTopshirish',      mobileAuth(), h(c.pulTopshirish));      // 2026-11-22: agent naqdni kassaga topshiradi
+router.post('/agentXarajat',       mobileAuth(), h(c.agentXarajat));       // 2026-12-16: agent o'z naqdidan xarajat (tasdiq kutadi)
 router.get('/agentlarim',          mobileAuth(), h(c.agentlarim));         // super agent: biriktirilgan agentlar
 router.get('/agentSinxron',        mobileAuth(), h(c.agentSinxron));   // distributsiya agenti (zakaz) oflayn nusxasi
 router.post('/dillerNarxlari',     mobileAuth(), h(c.dillerNarxlari)); // 2026-11-29: diller narx ro'yxati

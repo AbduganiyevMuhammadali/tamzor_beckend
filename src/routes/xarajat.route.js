@@ -18,6 +18,13 @@ router.get('/sorovlar/:id',             auth(), ahf(c.sorov));
 router.post('/sorovlar/:id/tasdiqla',   auth(), ruxsat('moliya', 'approve'), ahf(c.sorovTasdiqla));
 router.post('/sorovlar/:id/rad',        auth(), ruxsat('moliya', 'approve'), ahf(c.sorovRad));
 router.post('/sorovlar/:id/bekor',      auth(), ahf(c.sorovBekor));
+/* 2026-12-16 Agent xarajatlari (FRONTEND-UCHUN §43): agent o'z naqdidan qilgan xarajat. Ko'rish — moliya 'view';
+   tasdiq/rad — moliya 'approve' (Admin/Programmer har doim). /:id dan oldin. */
+const ax = require('../controllers/web/agentXarajat.controller');
+router.get('/agent',                auth(), ruxsat('moliya', 'view'), ahf(ax.royxat));
+router.get('/agent/:id',            auth(), ruxsat('moliya', 'view'), ahf(ax.bitta));
+router.post('/agent/:id/tasdiqla',  auth(), ruxsat('moliya', 'approve'), ahf(ax.tasdiqla));
+router.post('/agent/:id/rad',       auth(), ruxsat('moliya', 'approve'), ahf(ax.rad));
 router.get('/',              auth(), ahf(c.royxat));
 router.post('/',             auth(), uploadKassa.rasm.single('rasm'), ahf(c.create));
 router.patch('/:id',         auth(), uploadKassa.rasm.single('rasm'), ahf(c.update));

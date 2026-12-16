@@ -441,16 +441,23 @@ async function agentQisqa(agent, sana, viloyatlar, pul = null) {
 /* Mobil pul bloki: qo'ldagi naqd (butun davr), kutilayotganlar va oxirgi 30 kun tarixi */
 const PUL_TARIX_KUN = 30;
 async function pulBloki(agent) {
-  const [m, tarix] = await Promise.all([
+  const AX = require('../../utils/agentXarajat.utils');
+  const [m, tarix, turlar] = await Promise.all([
     majburiyat(agent.id),
     agentPulTarix(agent.id, { dan: new Date(Date.now() - PUL_TARIX_KUN * 24 * 3600 * 1000), limit: 500 }),
+    AX.turlar(),
   ]);
+  const turNomi = new Map(turlar.map(t => [t.kod, t.nomi]));
   return {
     qolda: m.qolda,
     kutilmoqdaTopshiruv: m.kutilmoqda_topshiruv,
     kutilmoqdaPlastik: m.kutilmoqda_plastik,
-    // Topshirish mumkin bo'lgan summa (qo'ldagi − tasdiq kutilayotgan topshiruvlar)
-    topshirishMumkin: Math.max(0, r2(m.qolda - m.kutilmoqda_topshiruv)),
+    // 2026-12-16: tasdiq kutilayotgan agent xarajatlari (topshirsa bo'ladigan naqddan ayiriladi)
+    kutilmoqdaXarajat: m.kutilmoqda_xarajat,
+    // Topshirish / xarajat qilish mumkin bo'lgan summa (qo'ldagi − kutilayotgan topshiruv − kutilayotgan xarajat)
+    topshirishMumkin: Math.max(0, r2(m.qolda - m.kutilmoqda_topshiruv - m.kutilmoqda_xarajat)),
+    // 2026-12-16: agent xarajati toifalari (faol xarajat turlari) — "Xarajat qilish" oynasi uchun
+    xarajatTurlari: turlar,
     tarix: tarix.map(x => ({
       id: x.id, sana: x.sana, tur: x.tur, summa: x.summa,
       ...(x.klient ? { klient: x.klient } : {}),
@@ -461,6 +468,7 @@ async function pulBloki(agent) {
       // 2026-11-23: topshiruv — usul ('naqd'|'karta') va kassa nomi (naqd: tasdiqgacha null); chek rasmi bo'lsa yo'li
       ...(x.tur === 'topshiruv' ? { usul: x.usul || 'naqd', kassaNomi: x.kassa || null } : {}),
       ...(x.chek_rasm ? { chekRasm: x.chek_rasm } : {}),
+      ...(x.tur === 'xarajat' ? { kategoriya: x.kategoriya, kategoriyaNomi: turNomi.get(x.kategoriya) || x.kategoriya } : {}),
     })),
   };
 }
@@ -1209,6 +1217,42 @@ class MobileAvtolavkaController {
     }
     if (r.takror) return takrorTekshir(r.takror);
     ok(res, javob(r.row), 'Topshiruv yuborildi — kassir tasdiqlashi kutilmoqda');
+  };
+
+  // 2026-12-16: POST agentXarajat/ { mobilId, kategoriya, summa, izoh, chekRasm?, vaqt } — agent o'z qo'lidagi naqddan xarajat.
+  // Faqat internet bilan (ilova navbatga qo'ymaydi). Holat 'kutilmoqda' — web (moliya approve) tasdiqlaydi yoki rad etadi.
+  agentXarajat = async (req, res) => {
+    const agent = dillerEmas(req, res); if (!agent) return;
+    const b = req.body || {};
+    const summa = summaOl(b.summa, { xabar: "Summa noto'g'ri" });
+    const mobilId = mobilKalit(b.mobilId);
+    const vaqt = mobilVaqt(b.vaqt);
+    const AX = require('../../utils/agentXarajat.utils');
+    const AgentXarajatModel = require('../../models/agentXarajat.model');
+    const javob = (x, takror = false) => ({
+      xarajatId: String(x.id), holat: x.holat, summa: n(x.summa), kategoriya: x.kategoriya, izoh: x.izoh,
+      chekRasm: x.chek_rasm || null, ...(takror ? { takror: true } : {}),
+    });
+    const takrorTekshir = (x) => {
+      if (Number(x.agent_id) !== Number(agent.id)) throw new HttpException(409, 'Bu mobilId boshqa amalga tegishli');
+      return ok(res, javob(x, true), 'Xarajat allaqachon yuborilgan');
+    };
+    if (mobilId) {
+      const bor = await AgentXarajatModel.findOne({ where: { mobil_id: mobilId } });
+      if (bor) return takrorTekshir(bor);
+    }
+    let r;
+    try {
+      r = await AX.yarat(agent, { kategoriya: b.kategoriya, summa, izoh: b.izoh, chekRasm: b.chekRasm, mobilId, vaqt });
+    } catch (e) {
+      if (takrorXato(e) && mobilId) {
+        const bor = await AgentXarajatModel.findOne({ where: { mobil_id: mobilId } });
+        if (bor) return takrorTekshir(bor);
+      }
+      throw e;
+    }
+    if (r.takror) return takrorTekshir(r.takror);
+    ok(res, javob(r.row), 'Xarajat yuborildi — tasdiqlash kutilmoqda');
   };
 
   // POST dillerNarxlari/ { narxlar: { "<tovarId>": number|null } } — dillerning o'z narx ro'yxati (upsert, null — o'chirish)

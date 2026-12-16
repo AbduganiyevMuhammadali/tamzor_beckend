@@ -163,10 +163,12 @@ class XarajatController {
     const d30 = new Date(Date.now() - 30 * 86400000);
     // Kutilayotgan so'rovlar (limitdan oshganlar): tasdiqlovchi — hammasi, boshqalar — o'ziniki
     const meniki = !tasdiqlovchimi(req.currentUser);
-    const [rows, kunlar, kassa, oy30, [kut]] = await Promise.all([
+    const [rows, kunlar, kassa, oy30, [kut], [akut]] = await Promise.all([
       Q(`SELECT k.id, k.sana, k.kategoriya, k.summa, k.tolov_usul, k.izoh, k.chek_rasm, k.manba_tur, k.manba_id, k.user_id,
-                k.kassa_id, ks.nomi AS kassa_nomi, COALESCE(u.fullname, u.username) AS kim
+                k.kassa_id, ks.nomi AS kassa_nomi, k.agent_id,
+                COALESCE(u.fullname, u.username, CASE WHEN k.manba_tur = 'agent_xarajat' THEN CONCAT('Agent: ', a.fullname) END) AS kim
          FROM kassa k LEFT JOIN user u ON u.id = k.user_id LEFT JOIN kassalar ks ON ks.id = k.kassa_id
+         LEFT JOIN agent a ON a.id = k.agent_id AND k.manba_tur = 'agent_xarajat'
          WHERE ${asos} AND k.sana BETWEEN :from AND :to ORDER BY k.sana DESC, k.id DESC`, rep),
       Q(`SELECT DATE_FORMAT(CONVERT_TZ(k.sana, '+00:00', :tz), '%Y-%m-%d') AS kun, SUM(k.summa) AS summa, COUNT(*) AS soni
          FROM kassa k WHERE ${asos} AND k.sana BETWEEN :from AND :to GROUP BY kun ORDER BY kun`, rep),
@@ -174,6 +176,7 @@ class XarajatController {
       Q(`SELECT COALESCE(SUM(k.summa), 0) AS summa FROM kassa k WHERE k.tur = 'chiqim' AND k.kategoriya IN (:kodlar) AND k.sana >= :d30`, { kodlar, d30 }),
       Q(`SELECT COUNT(*) AS soni, COALESCE(SUM(summa), 0) AS summa FROM xarajat_sorov WHERE holat = 'kutilmoqda' ${meniki ? 'AND user_id = :me' : ''}`,
         { me: req.currentUser?.id || 0 }),
+      Q(`SELECT COUNT(*) AS soni, COALESCE(SUM(summa), 0) AS summa FROM agent_xarajat WHERE holat = 'kutilmoqda'`).catch(() => [{}]),
     ]);
     const tur = k => turlar.get(k) || { nomi: k, ikon: 'boshqa' };
     const jami = rows.reduce((a, r) => a + n(r.summa), 0);
@@ -198,7 +201,11 @@ class XarajatController {
         summa: yax(r.summa), tolov_usul: r.tolov_usul, izoh: r.izoh || '', chek_rasm: r.chek_rasm || null,
         manba: r.manba_tur, kim: r.kim || '', tahrir: TAHRIR_MANBA.includes(r.manba_tur),
         kassa_id: r.kassa_id || null, kassa_nomi: r.kassa_nomi || null,
+        // 2026-12-16: agent xarajati (manba 'agent_xarajat') — agent_id; tahrirlab/o'chirib bo'lmaydi
+        agent_id: r.manba_tur === 'agent_xarajat' ? r.agent_id : null,
       })),
+      // 2026-12-16: tasdiq kutilayotgan agent xarajatlari (Agent xarajatlari bo'limi nishoni)
+      agent_kutilmoqda: { soni: n(akut?.soni), summa: yax(akut?.summa) },
     });
   };
 

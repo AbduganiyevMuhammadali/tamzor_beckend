@@ -22,6 +22,10 @@
  *                                        chek_rasm majburiy. Tasdiqda kassa tanlanmaydi (o'zinikida qoladi) —
  *                                        qolgani naqd bilan AYNAN bir xil: majburiyat −summa, plastik kassa balansi +summa.
  *
+ *   AGENT XARAJATI (2026-12-16, utils/agentXarajat.utils.js) → agent_xarajat 'kutilmoqda'
+ *        tasdiq                       → jurnal chiqim {agent_id, kassa_id NULL, 'naqt', manba_tur 'agent_xarajat'} → majburiyat −summa
+ *        kutilayotgan xarajat topshirsa bo'ladigan summadan ayiriladi (kutilmoqda_xarajat).
+ *
  * Majburiyat = Σ(naqd kirim − naqd chiqim | agent_id, kassa_id NULL) − Σ(tasdiqlangan topshiruv).
  * Eski yozuvlarda agent_id yo'q — majburiyat migratsiyadan keyin boshlanadi; eski kunlik
  * inkassatsiya (hisobot/inkassatsiya, kunniYopish) faqat eski ma'lumot uchun qoladi.
@@ -127,9 +131,9 @@ async function agentPlastikKassalar(agent) {
 /* Agent majburiyati va kutilayotgan summalar. ids — bitta yoki bir nechta agent; Map(agentId → {...}) */
 async function majburiyatlar(ids, transaction = null) {
   const list = [...new Set((ids || []).map(Number).filter(x => x > 0))];
-  const out = new Map(list.map(id => [id, { qolda: 0, naqd_kirim: 0, naqd_chiqim: 0, topshirildi: 0, kutilmoqda_topshiruv: 0, kutilmoqda_plastik: 0 }]));
+  const out = new Map(list.map(id => [id, { qolda: 0, naqd_kirim: 0, naqd_chiqim: 0, topshirildi: 0, kutilmoqda_topshiruv: 0, kutilmoqda_plastik: 0, kutilmoqda_xarajat: 0 }]));
   if (!list.length) return out;
-  const [jurnal, tops, plas] = await Promise.all([
+  const [jurnal, tops, plas, xar] = await Promise.all([
     Q(`SELECT agent_id, COALESCE(SUM(CASE WHEN tur = 'kirim' THEN summa ELSE 0 END), 0) kirim,
               COALESCE(SUM(CASE WHEN tur = 'chiqim' THEN summa ELSE 0 END), 0) chiqim
        FROM kassa WHERE agent_id IN (:ids) AND kassa_id IS NULL AND tolov_usul = 'naqt' GROUP BY agent_id`, { ids: list }, transaction),
@@ -138,10 +142,13 @@ async function majburiyatlar(ids, transaction = null) {
        FROM pul_topshiruv WHERE agent_id IN (:ids) GROUP BY agent_id`, { ids: list }, transaction),
     Q(`SELECT agent_id, COALESCE(SUM(summa), 0) k FROM plastik_tolov
        WHERE agent_id IN (:ids) AND holat = 'kutilmoqda' GROUP BY agent_id`, { ids: list }, transaction),
+    Q(`SELECT agent_id, COALESCE(SUM(summa), 0) k FROM agent_xarajat
+       WHERE agent_id IN (:ids) AND holat = 'kutilmoqda' GROUP BY agent_id`, { ids: list }, transaction).catch(() => []),
   ]);
   jurnal.forEach(r => { const x = out.get(Number(r.agent_id)); if (x) { x.naqd_kirim = r2(n(r.kirim)); x.naqd_chiqim = r2(n(r.chiqim)); } });
   tops.forEach(r => { const x = out.get(Number(r.agent_id)); if (x) { x.topshirildi = r2(n(r.t)); x.kutilmoqda_topshiruv = r2(n(r.k)); } });
   plas.forEach(r => { const x = out.get(Number(r.agent_id)); if (x) x.kutilmoqda_plastik = r2(n(r.k)); });
+  xar.forEach(r => { const x = out.get(Number(r.agent_id)); if (x) x.kutilmoqda_xarajat = r2(n(r.k)); });
   for (const x of out.values()) x.qolda = r2(x.naqd_kirim - x.naqd_chiqim - x.topshirildi);
   return out;
 }
@@ -153,14 +160,16 @@ async function majburiyat(agentId, transaction = null) {
 async function agentPulTarix(agentId, { dan = null, gacha = null, limit = 500 } = {}) {
   const shart = (u) => `${dan ? ` AND ${u} >= :dan` : ''}${gacha ? ` AND ${u} < :gacha` : ''}`;
   const R = { id: agentId, dan, gacha, limit };
-  const [jurnal, plas, tops] = await Promise.all([
+  const [jurnal, plas, tops, xar] = await Promise.all([
+    // Tasdiqlangan agent xarajati jurnalda ham bor — tarixda agent_xarajat jadvalidan (holati bilan) ko'rsatiladi
     Q(`SELECT k.id, k.tur, k.kategoriya, k.summa, k.sana, k.mijoz_id, k.mijoz_nomi, k.izoh, k.manba_tur, k.manba_id
-       FROM kassa k WHERE k.agent_id = :id AND k.kassa_id IS NULL AND k.tolov_usul = 'naqt' ${shart('k.sana')}
+       FROM kassa k WHERE k.agent_id = :id AND k.kassa_id IS NULL AND k.tolov_usul = 'naqt' AND COALESCE(k.manba_tur, '') <> 'agent_xarajat' ${shart('k.sana')}
        ORDER BY k.sana DESC, k.id DESC LIMIT :limit`, R),
     Q(`SELECT p.*, ks.nomi kassa_nomi FROM plastik_tolov p LEFT JOIN kassalar ks ON ks.id = p.kassa_id
        WHERE p.agent_id = :id ${shart('p.sana')} ORDER BY p.sana DESC, p.id DESC LIMIT :limit`, R),
     Q(`SELECT t.*, ks.nomi kassa_nomi FROM pul_topshiruv t LEFT JOIN kassalar ks ON ks.id = t.kassa_id
        WHERE t.agent_id = :id ${shart('t.sana')} ORDER BY t.sana DESC, t.id DESC LIMIT :limit`, R),
+    Q(`SELECT x.* FROM agent_xarajat x WHERE x.agent_id = :id ${shart('x.sana')} ORDER BY x.sana DESC, x.id DESC LIMIT :limit`, R).catch(() => []),
   ]);
   const rows = [
     ...jurnal.map(k => ({
@@ -179,6 +188,11 @@ async function agentPulTarix(agentId, { dan = null, gacha = null, limit = 500 } 
       id: `t${t.id}`, sana: t.sana, tur: 'topshiruv', summa: n(t.summa), klient: null, kassa: t.kassa_nomi || null, kassa_id: t.kassa_id,
       holat: t.holat, sabab: t.rad_sababi || null, kategoriya: 'topshiruv', izoh: t.izoh || null,
       usul: t.usul || 'naqd', chek_rasm: t.chek_rasm || null,
+    })),
+    // 2026-12-16: agent xarajati (kutilmoqda / tasdiqlangan / rad_etildi)
+    ...xar.map(x => ({
+      id: `x${x.id}`, sana: x.sana, tur: 'xarajat', summa: n(x.summa), klient: null, kassa: null, holat: x.holat,
+      sabab: x.rad_sababi || null, kategoriya: x.kategoriya, izoh: x.izoh || null, chek_rasm: x.chek_rasm || null,
     })),
   ];
   rows.sort((a, b) => new Date(b.sana) - new Date(a.sana) || String(b.id).localeCompare(String(a.id)));
@@ -405,10 +419,10 @@ async function topshiruvYarat(agent, { summa, izoh, mobilId, vaqt, usul = 'naqd'
       if (bor) return { takror: bor };
     }
     const m = await majburiyat(agent.id, t);
-    const mavjud = r2(m.qolda - m.kutilmoqda_topshiruv);
+    const mavjud = r2(m.qolda - m.kutilmoqda_topshiruv - m.kutilmoqda_xarajat);
     if (summa > mavjud + 0.005) {
       throw new HttpException(400, mavjud > 0
-        ? `Topshirish mumkin bo'lgan summa: ${mavjud} (qo'lingizda ${m.qolda}, tasdiq kutilayotgan topshiruv ${m.kutilmoqda_topshiruv})`
+        ? `Topshirish mumkin bo'lgan summa: ${mavjud} (qo'lingizda ${m.qolda}, tasdiq kutilayotgan topshiruv ${m.kutilmoqda_topshiruv}${m.kutilmoqda_xarajat ? `, tasdiq kutilayotgan xarajat ${m.kutilmoqda_xarajat}` : ''})`
         : "Qo'lingizda topshiriladigan naqd yo'q");
     }
     const row = await PulTopshiruvModel.create({
