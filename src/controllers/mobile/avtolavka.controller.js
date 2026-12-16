@@ -394,12 +394,16 @@ async function agentSavdolari(agent) {
   const plastik = new Map(ids.length ? (await sequelize.query(
     `SELECT p.ariza_id, p.holat, p.summa, k.nomi kassa FROM plastik_tolov p LEFT JOIN kassalar k ON k.id = p.kassa_id WHERE p.ariza_id IN (:ids)`,
     { replacements: { ids }, type: sequelize.QueryTypes.SELECT })).map(p => [p.ariza_id, p]) : []);
+  // 2026-12-16: har qator tovarining o'lchov birligi (countType) — 'kg' bo'lsa vozvratda kasr miqdor (2 xonagacha)
+  const tIds = [...new Set(rows.flatMap(a => (a.qatorlar || []).map(q => q.tovar_id)).filter(Boolean))];
+  const olchov = new Map(tIds.length ? (await TovarModel.findAll({ where: { id: { [Op.in]: tIds } }, attributes: ['id', 'olchov_birligi'], raw: true, paranoid: false }))
+    .map(t => [t.id, t.olchov_birligi || 'dona']) : []);
   return rows.map(a => {
     const pt = plastik.get(a.id);
     const tov = new Map();
     for (const q of (a.qatorlar || []).slice().sort((x, y) => x.id - y.id)) {
       if (!q.tovar_id) continue;
-      const x = tov.get(q.tovar_id) || { tovarId: String(q.tovar_id), tovar: q.tovar_nomi || '', dona: 0, narx: n(q.narx), summa: 0 };
+      const x = tov.get(q.tovar_id) || { tovarId: String(q.tovar_id), tovar: q.tovar_nomi || '', dona: 0, narx: n(q.narx), summa: 0, countType: olchov.get(q.tovar_id) || 'dona' };
       x.dona += n(q.jami_dona); x.summa += n(q.summa);
       tov.set(q.tovar_id, x);
     }
