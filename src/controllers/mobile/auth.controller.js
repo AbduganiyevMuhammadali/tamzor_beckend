@@ -98,11 +98,14 @@ class MobileAuthController extends BaseController {
       return ok(res, { demoServer });
     }
 
-    // Avval agent, topilmasa dostavchik
-    let user = await AgentModel.findOne({ where: { login } });
+    // Avval agent, topilmasa dostavchik.
+    // 2026-12-16: login katta-kichik harfi bilan aynan mos kelishi kerak (ustun _ci collation —
+    // oddiy tenglik harfni farqlamaydi, shuning uchun BINARY bilan solishtiriladi)
+    const aynan = (Model) => Model.findOne({ where: Model.sequelize.where(Model.sequelize.fn('BINARY', Model.sequelize.col('login')), String(login)) });
+    let user = await aynan(AgentModel);
     let rol = 'agent';
     if (!user || !user.parol) {
-      user = await DostavchiModel.findOne({ where: { login } });
+      user = await aynan(DostavchiModel);
       rol = 'dostavchi';
     }
     if (!user || !user.parol) {
