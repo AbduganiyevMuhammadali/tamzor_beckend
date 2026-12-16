@@ -1108,6 +1108,13 @@ class MobileAvtolavkaController {
     };
     const oldin = await borini();
     if (oldin) return takrorJavob(oldin);
+    // 2026-12-16: faqat kg (o'lchov birligi) tovar almashtiriladi; o'rniga istalgan tovar berilishi mumkin
+    {
+      const ids = [...new Set(sorov.qatorlar.map(q => q.tovarId))];
+      const tv = await TovarModel.findAll({ where: { id: { [Op.in]: ids } }, attributes: ['id', 'nomi', 'olchov_birligi'], raw: true, paranoid: false });
+      const kgEmas = tv.filter(x => String(x.olchov_birligi || '').trim().toLowerCase() !== 'kg');
+      if (kgEmas.length) throw new HttpException(400, `Faqat kg tovar almashtiriladi: ${kgEmas.map(x => x.nomi).join(', ')} — vozvrat qiling`);
+    }
 
     let natija;
     try {
