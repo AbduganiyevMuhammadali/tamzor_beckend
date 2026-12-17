@@ -1,19 +1,17 @@
 'use strict';
-/* MIQDOR VA O'LCHOV BIRLIGI (2026-12-17) — miqdor bazada doim "dona" (qop/paket). kg tovarda og'irligi ham ko'rsatiladi:
-   "166 dona (498 kg)" = dona × tovar.ogirlik. Boshqa tovarlar: "166 dona". Chek, Telegram xabar va hisobotlarda bir xil. */
+/* MIQDOR VA O'LCHOV BIRLIGI (2026-12-17) — miqdor bazada tovarning O'Z birligida saqlanadi: kg tovarda son kg ning o'zi.
+   Ko'rinish: kg tovar "479 kg", dona tovar "479 dona", litr — "5 litr" (birlik bo'sh bo'lsa "dona").
+   Og'irlikka ko'paytirilmaydi (foydalanuvchi aniqlashtirdi). Chek va Telegram xabarida bir xil. */
 const { Op } = require('sequelize');
 const TovarModel = require('../models/tovar.model');
 
 const n = (v) => Number(v) || 0;
 const son = (v) => { const x = Math.round(n(v) * 1000) / 1000; return String(x).replace('.', ','); };
 
-/** dona + tovar ({ olchov_birligi, ogirlik }) → "166 dona (498 kg)" | "166 dona" */
+/** miqdor + tovar ({ olchov_birligi }) → "479 kg" | "479 dona" */
 function birlikMatn(dona, t) {
-  const d = `${son(dona)} dona`;
-  if (!t) return d;
-  const kg = String(t.olchov_birligi || '').trim().toLowerCase() === 'kg';
-  const og = n(t.ogirlik);
-  return kg && og > 0 ? `${d} (${son(n(dona) * og)} kg)` : d;
+  const b = String((t && t.olchov_birligi) || '').trim() || 'dona';
+  return `${son(dona)} ${b}`;
 }
 
 /** Qatorlarning tovarlari (tovar_id | tovarId) → Map(id → { olchov_birligi, ogirlik }) */
