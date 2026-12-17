@@ -27,6 +27,9 @@ TovarModel.init({
   // 2026-11-29: dillerga sotish narxi (dillerlar/:id/berish standart narxi); null — belgilanmagan
   diller_narx:        { type: DataTypes.DECIMAL(18, 2), allowNull: true,
                         get() { const v = this.getDataValue('diller_narx'); return v === null || v === undefined ? null : parseFloat(v); } },
+  // 2026-12-17: mobil ilovada sotuvdan vozvrat / almashtirish mumkinmi (admin panel, tovar formasi)
+  vozvrat_mumkin:      { type: DataTypes.BOOLEAN, allowNull: false, defaultValue: true },
+  almashtirish_mumkin: { type: DataTypes.BOOLEAN, allowNull: false, defaultValue: true },
 }, {
   sequelize,
   modelName: 'TovarModel',

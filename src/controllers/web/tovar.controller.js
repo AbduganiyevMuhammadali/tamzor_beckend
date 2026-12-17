@@ -154,6 +154,8 @@ class TovarController extends BaseController {
         faol:               body.faol !== undefined ? body.faol : true,
         turi:               body.turi === 'xom_ashyo' ? 'xom_ashyo' : 'tovar',
         diller_narx:        dillerNarx(body.diller_narx) ?? null,
+        vozvrat_mumkin:      body.vozvrat_mumkin !== false,
+        almashtirish_mumkin: body.almashtirish_mumkin !== false,
       }, { transaction: t });
     });
 
@@ -193,6 +195,8 @@ class TovarController extends BaseController {
     tovar.tavsif             = body.tavsif             ?? tovar.tavsif;
     if (body.faol !== undefined) tovar.faol = body.faol;
     if (body.diller_narx !== undefined) tovar.diller_narx = dillerNarx(body.diller_narx);
+    if (typeof body.vozvrat_mumkin === 'boolean') tovar.vozvrat_mumkin = body.vozvrat_mumkin;
+    if (typeof body.almashtirish_mumkin === 'boolean') tovar.almashtirish_mumkin = body.almashtirish_mumkin;
 
     // Turi o'zgarsa (savdo tovari ↔ xom ashyo) — qoldig'i yangi turi omboriga ko'chadi
     const eskiTuri = tovar.turi;

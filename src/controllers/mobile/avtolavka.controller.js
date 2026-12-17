@@ -395,15 +395,21 @@ async function agentSavdolari(agent) {
     `SELECT p.ariza_id, p.holat, p.summa, k.nomi kassa FROM plastik_tolov p LEFT JOIN kassalar k ON k.id = p.kassa_id WHERE p.ariza_id IN (:ids)`,
     { replacements: { ids }, type: sequelize.QueryTypes.SELECT })).map(p => [p.ariza_id, p]) : []);
   // 2026-12-16: har qator tovarining o'lchov birligi (countType) — 'kg' bo'lsa vozvratda kasr miqdor (2 xonagacha)
+  // 2026-12-17: vozvrat / almashtirish — admin paneldagi tovar belgilari (o'chiq bo'lsa ilovada qator bosilmaydi)
   const tIds = [...new Set(rows.flatMap(a => (a.qatorlar || []).map(q => q.tovar_id)).filter(Boolean))];
-  const olchov = new Map(tIds.length ? (await TovarModel.findAll({ where: { id: { [Op.in]: tIds } }, attributes: ['id', 'olchov_birligi'], raw: true, paranoid: false }))
-    .map(t => [t.id, t.olchov_birligi || 'dona']) : []);
+  const tovInfo = new Map(tIds.length ? (await TovarModel.findAll({ where: { id: { [Op.in]: tIds } }, attributes: ['id', 'olchov_birligi', 'vozvrat_mumkin', 'almashtirish_mumkin'], raw: true, paranoid: false }))
+    .map(t => [t.id, t]) : []);
+  const qatorBelgi = (id) => {
+    const t = tovInfo.get(id);
+    return { countType: (t && t.olchov_birligi) || 'dona', vozvrat: !t || t.vozvrat_mumkin !== 0 && t.vozvrat_mumkin !== false,
+      almashtirish: !t || t.almashtirish_mumkin !== 0 && t.almashtirish_mumkin !== false };
+  };
   return rows.map(a => {
     const pt = plastik.get(a.id);
     const tov = new Map();
     for (const q of (a.qatorlar || []).slice().sort((x, y) => x.id - y.id)) {
       if (!q.tovar_id) continue;
-      const x = tov.get(q.tovar_id) || { tovarId: String(q.tovar_id), tovar: q.tovar_nomi || '', dona: 0, narx: n(q.narx), summa: 0, countType: olchov.get(q.tovar_id) || 'dona' };
+      const x = tov.get(q.tovar_id) || { tovarId: String(q.tovar_id), tovar: q.tovar_nomi || '', dona: 0, narx: n(q.narx), summa: 0, ...qatorBelgi(q.tovar_id) };
       x.dona += n(q.jami_dona); x.summa += n(q.summa);
       tov.set(q.tovar_id, x);
     }
@@ -482,6 +488,15 @@ const r3 = (v) => Math.round(v * 1000) / 1000;
 const MAX_QAYTARISH_QATOR = 200;
 
 /* savdoQaytarish so'rovini tekshirish (tranzaksiyadan oldin) */
+/* 2026-12-17: tovar belgisi (vozvrat_mumkin / almashtirish_mumkin) o'chiq bo'lsa — 400, nomlari bilan */
+async function tovarRuxsatTekshir(qatorlar, maydon, matn) {
+  const ids = [...new Set(qatorlar.map(q => q.tovarId))];
+  if (!ids.length) return;
+  const tv = await TovarModel.findAll({ where: { id: { [Op.in]: ids } }, attributes: ['id', 'nomi', maydon], raw: true, paranoid: false });
+  const yoq = tv.filter(x => x[maydon] === false || x[maydon] === 0);
+  if (yoq.length) throw new HttpException(400, `${matn}: ${yoq.map(x => x.nomi).join(', ')}`);
+}
+
 function qaytarishSorovi(b) {
   const savdoId = Number(b.savdoId);
   if (!Number.isInteger(savdoId) || savdoId <= 0) throw new HttpException(400, "savdoId noto'g'ri");
@@ -1060,6 +1075,8 @@ class MobileAvtolavkaController {
     };
     const oldin = await borini();
     if (oldin) return takrorTekshir(oldin);
+    // 2026-12-17: admin paneldagi tovar belgisi "Vozvrat mumkin"
+    await tovarRuxsatTekshir(sorov.qatorlar, 'vozvrat_mumkin', "Bu tovarni vozvrat qilib bo'lmaydi");
 
     let natija;
     try {
@@ -1108,13 +1125,8 @@ class MobileAvtolavkaController {
     };
     const oldin = await borini();
     if (oldin) return takrorJavob(oldin);
-    // 2026-12-16: faqat kg (o'lchov birligi) tovar almashtiriladi; o'rniga istalgan tovar berilishi mumkin
-    {
-      const ids = [...new Set(sorov.qatorlar.map(q => q.tovarId))];
-      const tv = await TovarModel.findAll({ where: { id: { [Op.in]: ids } }, attributes: ['id', 'nomi', 'olchov_birligi'], raw: true, paranoid: false });
-      const kgEmas = tv.filter(x => String(x.olchov_birligi || '').trim().toLowerCase() !== 'kg');
-      if (kgEmas.length) throw new HttpException(400, `Faqat kg tovar almashtiriladi: ${kgEmas.map(x => x.nomi).join(', ')} — vozvrat qiling`);
-    }
+    // 2026-12-17: admin paneldagi tovar belgisi "Almashtirish mumkin" (qaytariladigan tovar); o'rniga istalgan tovar
+    await tovarRuxsatTekshir(sorov.qatorlar, 'almashtirish_mumkin', "Bu tovarni almashtirib bo'lmaydi");
 
     let natija;
     try {
