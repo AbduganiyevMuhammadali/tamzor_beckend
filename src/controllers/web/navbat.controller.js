@@ -39,6 +39,10 @@ class NavbatController {
                 WHERE tur = 'qabul' AND holat = 'tasdiqlangan' AND sana = CURDATE()) qaytgan,
              (SELECT COUNT(*) FROM avtolavka_hujjat
                 WHERE tur = 'yuklash' AND manba = 'mobil' AND holat = 'qoralama' AND sana = CURDATE()) sorov,
+             -- 2026-12-17: admin tasdig'ini kutayotgan oddiy vozvratlar (almashtirishning qaytarishi alohida sanaladi) va almashtirishlar
+             (SELECT COUNT(*) FROM savdo_qaytarish WHERE holat = 'kutilmoqda'
+                AND NOT EXISTS (SELECT 1 FROM savdo_almashtirish m WHERE m.qaytarish_id = savdo_qaytarish.id)) vozvrat,
+             (SELECT COUNT(*) FROM savdo_almashtirish WHERE holat = 'kutilmoqda') almashtirish,
              (SELECT COUNT(*) FROM avtolavka_kun k WHERE k.sana = CURDATE() AND k.yopish_vaqt IS NOT NULL
                 AND (k.ochish_vaqt IS NULL OR k.yopish_vaqt >= k.ochish_vaqt)
                 AND NOT EXISTS (SELECT 1 FROM avtolavka_hujjat h WHERE h.agent_id = k.agent_id AND h.sana = k.sana
@@ -75,7 +79,8 @@ class NavbatController {
       ombor:     { yigish: n(ariza.yigish), qaytarish: n(ariza.qaytarish), prixod: n(prixod.qoralama), kam: n(qoldiq.kam) },
       ishlab:    { jarayonda: n(ishlab.jarayonda), qoralama: n(ishlab.qoralama) },
       avtolavka: { jami: n(avto.jami), yuklanmagan: avtoYuklanmagan, yolda: avtoYolda,
-                   sorov: n(avto.sorov), topshirish: n(avto.topshirish) },
+                   sorov: n(avto.sorov), topshirish: n(avto.topshirish),
+                   vozvrat: n(avto.vozvrat), almashtirish: n(avto.almashtirish) },
       moliya:    { inkassatsiya: n(naqd.agent), inkassatsiya_summa: n(naqd.summa),
                    dostavchik_naqd: n(dnaqd.dostavchi), dostavchik_naqd_summa: n(dnaqd.summa) },
       mijozlar:  { qarzdor: n(qarz.qarzdor), qarz_summa: n(qarz.summa) },
