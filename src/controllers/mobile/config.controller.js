@@ -51,6 +51,8 @@ class MobileConfigController {
       rollarNomi: Object.fromEntries(rollar.map(r => [r, ROL_NOMI[r]])),
       minIlovaVersiya: String(process.env.MOBIL_MIN_VERSIYA || '1.0.0'),
       sotuvRadiusM: SOTUV_RADIUS_M,
+      // 2026-12-17: agent sotuvi/zakazi/vozvrati/almashtirishi shu radiusdan tashqarida va GPS siz bloklanadi
+      sotuvJoyMajburiy: process.env.SOTUV_JOY_TEKSHIR !== '0',
       chek: { nomi: chek.nomi || '', telefon: chek.telefon || '', manzil: chek.manzil || '', izoh: chek.izoh || '' },
     });
   };

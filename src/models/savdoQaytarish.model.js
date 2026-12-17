@@ -23,6 +23,12 @@ SavdoQaytarishModel.init({
   kassa_id:    { type: DataTypes.INTEGER, allowNull: true },
   izoh:        { type: DataTypes.STRING(500), allowNull: true },
   sana:        { type: DataTypes.DATE, allowNull: false },
+  // 2026-12-17: agent vozvrati admin tasdig'ini kutadi (utils/vozvratTasdiq.utils.js)
+  holat:            { type: DataTypes.ENUM('kutilmoqda', 'tasdiqlangan', 'rad_etildi'), allowNull: false, defaultValue: 'tasdiqlangan' },
+  tasdiqlagan_id:   { type: DataTypes.INTEGER, allowNull: true },
+  tasdiqlagan_nomi: { type: DataTypes.STRING(120), allowNull: true },
+  tasdiq_vaqt:      { type: DataTypes.DATE, allowNull: true },
+  rad_sababi:       { type: DataTypes.STRING(500), allowNull: true },
 }, { sequelize, modelName: 'SavdoQaytarishModel', tableName: 'savdo_qaytarish', timestamps: true });
 
 class SavdoQaytarishQatorModel extends Model {}

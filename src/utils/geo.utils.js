@@ -2,9 +2,10 @@
  * Joylashuv yordamchilari (mobil tashrif va sotuv uchun).
  */
 
-/* Sotuv mijoz nuqtasidan shuncha metrdan uzoqda qilinsa — "uzoqdan sotuv"
-   deb belgilanadi (bloklanmaydi: GPS shahar ichida 50–150 m adashadi). */
-const SOTUV_RADIUS_M = parseInt(process.env.SOTUV_RADIUS_M, 10) || 300;
+/* Sotuv mijoz nuqtasidan shuncha metrdan uzoqda bo'lsa — "uzoqdan sotuv".
+   2026-12-17: agent (diller emas) sotuvi, zakazi, vozvrati va almashtirishi shu radiusdan tashqarida
+   BLOKLANADI (sotuvJoyTekshir). Dostavchik yetkazishi faqat belgilanadi. */
+const SOTUV_RADIUS_M = parseInt(process.env.SOTUV_RADIUS_M, 10) || 250;
 
 /** Ikki koordinata orasidagi masofa (metrlarda) — Haversine formulasi */
 function masofaMetr(lat1, lng1, lat2, lng2) {
@@ -29,4 +30,26 @@ function koordinata(body = {}) {
   return { lat: a, lng: o };
 }
 
-module.exports = { SOTUV_RADIUS_M, masofaMetr, koordinata };
+/** 2026-12-17: agent amali faqat mijoz yonida (SOTUV_RADIUS_M ichida). Diller va web — tekshirilmaydi (chaqiruvchi hal qiladi).
+    mijoz — { lat, lng }; body — mobil so'rov (lat/long); amal — xabar uchun ('Sotuv', 'Vozvrat' ...).
+    Qaytaradi: { nuqta, masofa }; mos kelmasa 400. */
+function sotuvJoyTekshir(mijoz, body, amal = 'Sotuv') {
+  const HttpException = require('./HttpException.utils');
+  // Faqat avtotestlar uchun (backend-testlar/j-run.sh): SOTUV_JOY_TEKSHIR=0 — o'chiq. Prod/demo .env da qo'yilmaydi.
+  if (process.env.SOTUV_JOY_TEKSHIR === '0') {
+    const nuqta = koordinata(body);
+    return { nuqta, masofa: nuqta && mijoz ? masofaMetr(mijoz.lat, mijoz.lng, nuqta.lat, nuqta.lng) : null };
+  }
+  if (!mijoz || mijoz.lat == null || mijoz.lng == null) {
+    throw new HttpException(400, `Mijozning lokatsiyasi belgilanmagan — avval mijoz kartasida lokatsiyani qo'ying. ${amal} faqat mijoz yonida qilinadi`);
+  }
+  const nuqta = koordinata(body);
+  if (!nuqta) throw new HttpException(400, `Joylashuvingiz aniqlanmadi — GPS ni yoqing. ${amal} faqat mijozdan ${SOTUV_RADIUS_M} m ichida qilinadi`);
+  const masofa = masofaMetr(mijoz.lat, mijoz.lng, nuqta.lat, nuqta.lng);
+  if (masofa == null || masofa > SOTUV_RADIUS_M) {
+    throw new HttpException(400, `Siz mijozdan ${masofa == null ? '?' : masofa} m uzoqdasiz — ${amal.toLowerCase()} faqat ${SOTUV_RADIUS_M} m ichida qilinadi`);
+  }
+  return { nuqta, masofa };
+}
+
+module.exports = { SOTUV_RADIUS_M, masofaMetr, koordinata, sotuvJoyTekshir };

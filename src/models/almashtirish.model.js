@@ -24,6 +24,12 @@ SavdoAlmashtirishModel.init({
   kassa_id:      { type: DataTypes.INTEGER, allowNull: true },
   izoh:          { type: DataTypes.STRING(500), allowNull: true },
   sana:          { type: DataTypes.DATE, allowNull: false },
+  // 2026-12-17: admin tasdig'i (utils/vozvratTasdiq.utils.js) — yangi sotuv darhol, qaytgan tovar va farq tasdiqda
+  holat:            { type: DataTypes.ENUM('kutilmoqda', 'tasdiqlangan', 'rad_etildi'), allowNull: false, defaultValue: 'tasdiqlangan' },
+  tasdiqlagan_id:   { type: DataTypes.INTEGER, allowNull: true },
+  tasdiqlagan_nomi: { type: DataTypes.STRING(120), allowNull: true },
+  tasdiq_vaqt:      { type: DataTypes.DATE, allowNull: true },
+  rad_sababi:       { type: DataTypes.STRING(500), allowNull: true },
 }, { sequelize, modelName: 'SavdoAlmashtirishModel', tableName: 'savdo_almashtirish', timestamps: true, paranoid: false });
 
 module.exports = SavdoAlmashtirishModel;

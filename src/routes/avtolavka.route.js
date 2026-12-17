@@ -26,6 +26,11 @@ router.get('/sotuvlar',       auth(), h(c.sotuvlar));
 // 2026-11-24: sotuvga bog'langan qaytarishlar tarixi (mobil savdoQaytarish) — avtolavka 'view'
 router.get('/qaytarishlar',     auth(), ruxsat('avtolavka', 'view'), h(c.qaytarishlar));
 router.get('/qaytarishlar/:id', auth(), ruxsat('avtolavka', 'view'), h(c.qaytarishBitta));
+// 2026-12-17: agent vozvrati / almashtirishi admin tasdig'i — avtolavka 'approve' (Admin/Programmer — doim)
+router.post('/qaytarishlar/:id/tasdiqla',    auth(), ruxsat('avtolavka', 'approve'), h(c.qaytarishTasdiqla));
+router.post('/qaytarishlar/:id/rad',         auth(), ruxsat('avtolavka', 'approve'), h(c.qaytarishRad));
+router.post('/almashtirishlar/:id/tasdiqla', auth(), ruxsat('avtolavka', 'approve'), h(c.almashtirishTasdiqla));
+router.post('/almashtirishlar/:id/rad',      auth(), ruxsat('avtolavka', 'approve'), h(c.almashtirishRad));
 
 router.get('/hujjatlar',      auth(), h(c.ruyxat));
 router.get('/hujjatlar/:id',  auth(), h(c.getById));

@@ -84,7 +84,7 @@ async function yetkazilganSotuvniBekorQil(ariza, { sabab, user, transaction = nu
     // Sotuvga bog'langan qaytarish (mobil savdoQaytarish) bo'lsa — bekor qilish tovar va pulni ikki marta
     // qaytarib yuboradi (qaytarma kirimi va naqd chiqimi alohida yozilgan). Rad etiladi.
     const { SavdoQaytarishModel } = require('../models/savdoQaytarish.model');
-    const qaytSoni = await SavdoQaytarishModel.count({ where: { ariza_id: ariza.id }, transaction: t });
+    const qaytSoni = await SavdoQaytarishModel.count({ where: { ariza_id: ariza.id, holat: ['kutilmoqda', 'tasdiqlangan'] }, transaction: t });   // rad etilgan — to'sqinlik qilmaydi
     if (qaytSoni) throw new HttpException(400, `Bu sotuvga ${qaytSoni} ta qaytarish qilingan — uni bekor qilib bo'lmaydi`);
 
     const jami = n(ariza.jami_summa);

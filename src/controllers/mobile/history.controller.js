@@ -137,6 +137,8 @@ async function mijozCheklar(req, res) {
       tur: 'savdo_qaytarish', id: 'q' + q.id, raqam: `QT-${q.id}`, sana: q.sana, jami: n(q.summa),
       savdoId: String(q.ariza_id), savdoRaqam: q.ariza_raqam || String(q.ariza_id),
       tolov: q.tolov, agent: q.agent_nomi || '', izoh: q.izoh || '', yangiJami: n(q.yangi_jami),
+      // 2026-12-17: admin tasdig'i — 'kutilmoqda' | 'tasdiqlangan' | 'rad_etildi' (+ sabab)
+      holat: q.holat || 'tasdiqlangan', ...(q.rad_sababi ? { radSababi: q.rad_sababi, sabab: q.rad_sababi } : {}),
       qatorlar: (q.qatorlar || []).map(x => ({
         tovarId: String(x.tovar_id), tovar: x.tovar_nomi || '', dona: n(x.dona), narx: n(x.narx), summa: n(x.summa),
         yaroqli: !!x.yaroqli, sabab: x.sabab || '',

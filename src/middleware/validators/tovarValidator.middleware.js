@@ -22,6 +22,7 @@ exports.tovarSchemas = {
     turi:               Joi.string().valid('tovar', 'xom_ashyo').optional(),
     // 2026-11-29: dillerga sotish narxi; null / '' / 0 — belgilanmagan
     diller_narx:        Joi.number().min(0).max(1e12).allow(null, '').optional(),
+    sotuv_narx:         Joi.number().min(0).max(1e12).allow(null, '').optional(),
     // 2026-12-17: mobil ilovada vozvrat / almashtirish mumkinmi
     vozvrat_mumkin:      Joi.boolean().optional(),
     almashtirish_mumkin: Joi.boolean().optional(),
@@ -48,6 +49,7 @@ exports.tovarSchemas = {
     turi:               Joi.string().valid('tovar', 'xom_ashyo').optional(),
     // 2026-11-29: dillerga sotish narxi; null / '' / 0 — belgilanmagan
     diller_narx:        Joi.number().min(0).max(1e12).allow(null, '').optional(),
+    sotuv_narx:         Joi.number().min(0).max(1e12).allow(null, '').optional(),
     // 2026-12-17: mobil ilovada vozvrat / almashtirish mumkinmi
     vozvrat_mumkin:      Joi.boolean().optional(),
     almashtirish_mumkin: Joi.boolean().optional(),

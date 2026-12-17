@@ -14,7 +14,7 @@ const { arizaYetkazildiEffektlari } = require('../../utils/arizaYetkazildi.utils
 const { turkumToldir } = require('../../utils/turkum.utils');
 const { reytingYoz } = require('../../utils/reyting.utils');
 const { TashrifModel } = require('../../models/marshrut.model');
-const { masofaMetr, koordinata, SOTUV_RADIUS_M } = require('../../utils/geo.utils');
+const { masofaMetr, koordinata, SOTUV_RADIUS_M, sotuvJoyTekshir } = require('../../utils/geo.utils');
 const { kunKey } = require('../../utils/tahlil.utils');   // lokal (server/biznes) kun — UTC emas
 const { PlastikTolovModel } = require('../../models/kassalar.model');
 const { kassaTekshir, auditYoz, chekRasmOl, tolovQarzTekshir } = require('../../utils/agentPul.utils');
@@ -211,6 +211,8 @@ async function createAriza({ body, agent, turi, manba = 'mobil', webUser = null,
      ichida bo'lsa, shu tashrifga bog'lanadi. */
   const nuqta = koordinata(body);
   const masofa = nuqta ? masofaMetr(mijozOldin.lat, mijozOldin.lng, nuqta.lat, nuqta.lng) : null;
+  // 2026-12-17: agent (diller emas) mobil sotuvi / zakazi faqat mijozdan SOTUV_RADIUS_M (250 m) ichida
+  if (agent && !agent.diller && manba === 'mobil') sotuvJoyTekshir(mijozOldin, body, turi === 'qaytarish' ? 'Vozvrat' : 'Sotuv');
   const bugunSana = kunKey(vaqt);   // tashrif.sana ham lokal kun bilan yoziladi
   let tashrif = null;
   if (agent && body.tashrifId) {

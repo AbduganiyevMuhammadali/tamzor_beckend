@@ -75,7 +75,7 @@ async function tovarlarniOchir(ids, transaction) {
   return soni;
 }
 
-/* 2026-11-29: diller narxi — son (2 xona), null / '' / 0 → null (belgilanmagan) */
+/* 2026-11-29: diller narxi (2026-12-17: sotuv narxi ham) — son (2 xona), null / '' / 0 → null (belgilanmagan) */
 function dillerNarx(v) {
   if (v === undefined) return undefined;
   if (v === null || v === '' || Number(v) === 0) return null;
@@ -154,6 +154,7 @@ class TovarController extends BaseController {
         faol:               body.faol !== undefined ? body.faol : true,
         turi:               body.turi === 'xom_ashyo' ? 'xom_ashyo' : 'tovar',
         diller_narx:        dillerNarx(body.diller_narx) ?? null,
+        sotuv_narx:         dillerNarx(body.sotuv_narx) ?? null,   // 2026-12-17: kirimda avtomatik narx
         vozvrat_mumkin:      body.vozvrat_mumkin !== false,
         almashtirish_mumkin: body.almashtirish_mumkin !== false,
       }, { transaction: t });
@@ -195,6 +196,7 @@ class TovarController extends BaseController {
     tovar.tavsif             = body.tavsif             ?? tovar.tavsif;
     if (body.faol !== undefined) tovar.faol = body.faol;
     if (body.diller_narx !== undefined) tovar.diller_narx = dillerNarx(body.diller_narx);
+    if (body.sotuv_narx !== undefined) tovar.sotuv_narx = dillerNarx(body.sotuv_narx);
     if (typeof body.vozvrat_mumkin === 'boolean') tovar.vozvrat_mumkin = body.vozvrat_mumkin;
     if (typeof body.almashtirish_mumkin === 'boolean') tovar.almashtirish_mumkin = body.almashtirish_mumkin;
 

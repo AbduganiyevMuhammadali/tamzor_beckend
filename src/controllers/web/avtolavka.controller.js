@@ -281,6 +281,11 @@ class AvtolavkaController {
     const w = ['a.sana BETWEEN :from AND :to'];
     if (req.query.agent_id) { w.push('a.agent_id = :ag'); R.ag = parseInt(req.query.agent_id, 10) || 0; }
     if (req.query.mijoz_id) { w.push('a.mijoz_id = :mj'); R.mj = parseInt(req.query.mijoz_id, 10) || 0; }
+    // 2026-12-17: holat filtri (kutilmoqda | tasdiqlangan | rad_etildi)
+    if (req.query.holat) {
+      if (!['kutilmoqda', 'tasdiqlangan', 'rad_etildi'].includes(String(req.query.holat))) throw new HttpException(400, "holat noto'g'ri");
+      w.push('a.holat = :hl'); R.hl = String(req.query.holat);
+    }
     const Q = (sql) => sequelize.query(sql, { replacements: R, type: sequelize.QueryTypes.SELECT });
     const [rows, [jami]] = await Promise.all([
       Q(`SELECT a.* FROM savdo_almashtirish a WHERE ${w.join(' AND ')} ORDER BY a.sana DESC, a.id DESC LIMIT :lim OFFSET :off`),
@@ -997,9 +1002,14 @@ const qaytarishJson = (q) => ({
   tolov: q.tolov, tolov_nomi: q.tolov === 'naqd' ? 'Naqd qaytarildi' : 'Balansga (qarzdan ayirildi)',
   eski_jami: n(q.eski_jami), yangi_jami: n(q.yangi_jami), izoh: q.izoh || null, kassa_yozuv_id: q.kassa_id || null,
   qator_soni: Number(q.qator_soni) || 0,
+  // 2026-12-17: admin tasdig'i — 'kutilmoqda' bo'lsa summalar taxminiy (tasdiqda qayta hisoblanadi)
+  holat: q.holat || 'tasdiqlangan', almashtirish_id: q.almashtirish_id || null, almashtirish_raqam: q.almashtirish_raqam || null,
+  tasdiqlagan_nomi: q.tasdiqlagan_nomi || null, tasdiq_vaqt: q.tasdiq_vaqt || null, rad_sababi: q.rad_sababi || null,
 });
 const QAYT_SELECT = `SELECT q.*, a.territoriya_id viloyat_id, t.nomi viloyat_nomi,
-    (SELECT COUNT(*) FROM savdo_qaytarish_qator x WHERE x.qaytarish_id = q.id) qator_soni
+    (SELECT COUNT(*) FROM savdo_qaytarish_qator x WHERE x.qaytarish_id = q.id) qator_soni,
+    (SELECT m.id FROM savdo_almashtirish m WHERE m.qaytarish_id = q.id LIMIT 1) almashtirish_id,
+    (SELECT m.raqam FROM savdo_almashtirish m WHERE m.qaytarish_id = q.id LIMIT 1) almashtirish_raqam
   FROM savdo_qaytarish q LEFT JOIN agent a ON a.id = q.agent_id LEFT JOIN territoriya t ON t.id = a.territoriya_id`;
 const idQ = (v, nom) => {
   const x = Number(v);
@@ -1016,20 +1026,27 @@ AvtolavkaController.prototype.qaytarishlar = async function (req, res) {
   if (q.agent_id) { w.push('q.agent_id = :agent'); R.agent = idQ(q.agent_id, 'agent_id'); }
   if (q.mijoz_id) { w.push('q.mijoz_id = :mijoz'); R.mijoz = idQ(q.mijoz_id, 'mijoz_id'); }
   if (q.viloyat_id) { w.push('a.territoriya_id = :vil'); R.vil = idQ(q.viloyat_id, 'viloyat_id'); }
+  // 2026-12-17: holat filtri (kutilmoqda | tasdiqlangan | rad_etildi); berilmasa — hammasi
+  if (q.holat) {
+    if (!['kutilmoqda', 'tasdiqlangan', 'rad_etildi'].includes(String(q.holat))) throw new HttpException(400, "holat noto'g'ri");
+    w.push('q.holat = :holat'); R.holat = String(q.holat);
+  }
   const limit = Math.min(500, Math.max(1, parseInt(q.limit, 10) || 50));
   const page = Math.max(1, parseInt(q.page, 10) || 1);
   const W = w.join(' AND ');
   const [[jami], rows] = await Promise.all([
-    sequelize.query(`SELECT COUNT(*) soni, COALESCE(SUM(q.summa),0) summa,
-        COALESCE(SUM(CASE WHEN q.tolov='naqd' THEN q.summa ELSE 0 END),0) naqd,
-        COALESCE(SUM(CASE WHEN q.tolov='qarz' THEN q.summa ELSE 0 END),0) balansga
+    // Summalar — faqat tasdiqlanganlar (kutilayotgan/rad etilgan pulga ta'sir qilmagan); soni — filtrdagi hammasi
+    sequelize.query(`SELECT COUNT(*) soni, COALESCE(SUM(CASE WHEN q.holat='tasdiqlangan' THEN q.summa ELSE 0 END),0) summa,
+        COALESCE(SUM(CASE WHEN q.holat='tasdiqlangan' AND q.tolov='naqd' THEN q.summa ELSE 0 END),0) naqd,
+        COALESCE(SUM(CASE WHEN q.holat='tasdiqlangan' AND q.tolov='qarz' THEN q.summa ELSE 0 END),0) balansga,
+        COALESCE(SUM(q.holat='kutilmoqda'),0) kutilmoqda
       FROM savdo_qaytarish q LEFT JOIN agent a ON a.id = q.agent_id WHERE ${W}`, { replacements: R, type: sequelize.QueryTypes.SELECT }),
     sequelize.query(`${QAYT_SELECT} WHERE ${W} ORDER BY q.sana DESC, q.id DESC LIMIT :limit OFFSET :offset`,
       { replacements: { ...R, limit, offset: (page - 1) * limit }, type: sequelize.QueryTypes.SELECT }),
   ]);
   res.send({
     data: rows.map(qaytarishJson),
-    jami: { soni: Number(jami.soni) || 0, summa: n(jami.summa), naqd: n(jami.naqd), balansga: n(jami.balansga) },
+    jami: { soni: Number(jami.soni) || 0, summa: n(jami.summa), naqd: n(jami.naqd), balansga: n(jami.balansga), kutilmoqda: Number(jami.kutilmoqda) || 0 },
     page, limit,
   });
 };
@@ -1048,6 +1065,33 @@ AvtolavkaController.prototype.qaytarishBitta = async function (req, res) {
       holat: x.yaroqli ? 'yaroqli' : 'yaroqsiz', ombor: x.ombor, sabab: x.sabab || null,
     })),
   });
+};
+
+/* 2026-12-17: agent vozvrati / almashtirishi — admin tasdig'i (utils/vozvratTasdiq.utils.js, FRONTEND-UCHUN §44) */
+const VT = () => require('../../utils/vozvratTasdiq.utils');
+AvtolavkaController.prototype.qaytarishTasdiqla = async function (req, res) {
+  const id = idQ(req.params.id, 'id');
+  await VT().tasdiqla(id, req.currentUser);
+  req.params.id = String(id);
+  return AvtolavkaController.prototype.qaytarishBitta(req, res);
+};
+AvtolavkaController.prototype.qaytarishRad = async function (req, res) {
+  const id = idQ(req.params.id, 'id');
+  await VT().rad(id, req.currentUser, req.body && req.body.sabab);
+  req.params.id = String(id);
+  return AvtolavkaController.prototype.qaytarishBitta(req, res);
+};
+AvtolavkaController.prototype.almashtirishTasdiqla = async function (req, res) {
+  const qid = await VT().almQaytarishId(idQ(req.params.id, 'id'));
+  await VT().tasdiqla(qid, req.currentUser);
+  req.params.id = String(qid);
+  return AvtolavkaController.prototype.qaytarishBitta(req, res);
+};
+AvtolavkaController.prototype.almashtirishRad = async function (req, res) {
+  const qid = await VT().almQaytarishId(idQ(req.params.id, 'id'));
+  await VT().rad(qid, req.currentUser, req.body && req.body.sabab);
+  req.params.id = String(qid);
+  return AvtolavkaController.prototype.qaytarishBitta(req, res);
 };
 
 /* Sotuvning plastik to'lovi (bo'lsa) — javob uchun */

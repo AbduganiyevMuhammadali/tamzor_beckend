@@ -400,6 +400,14 @@ async function agentSavdolari(agent) {
   const tIds = [...new Set(rows.flatMap(a => (a.qatorlar || []).map(q => q.tovar_id)).filter(Boolean))];
   const tovInfo = new Map(tIds.length ? (await TovarModel.findAll({ where: { id: { [Op.in]: tIds } }, attributes: ['id', 'olchov_birligi', 'ogirlik', 'vozvrat_mumkin', 'almashtirish_mumkin'], raw: true, paranoid: false }))
     .map(t => [t.id, t]) : []);
+  // 2026-12-17: admin tasdig'ini kutayotgan vozvratlar band qilgan miqdor — qoldiqdan ayiriladi
+  const band = new Map();
+  if (ids.length) {
+    const rowsB = await sequelize.query(`SELECT q.ariza_id, qq.tovar_id, COALESCE(SUM(qq.dona), 0) dona FROM savdo_qaytarish_qator qq
+        JOIN savdo_qaytarish q ON q.id = qq.qaytarish_id WHERE q.ariza_id IN (:ids) AND q.holat = 'kutilmoqda' GROUP BY q.ariza_id, qq.tovar_id`,
+      { replacements: { ids }, type: sequelize.QueryTypes.SELECT });
+    rowsB.forEach(x => band.set(`${x.ariza_id}:${x.tovar_id}`, n(x.dona)));
+  }
   const qatorBelgi = (id) => {
     const t = tovInfo.get(id);
     return { countType: (t && t.olchov_birligi) || 'dona', ogirlik: (t && +t.ogirlik) || 0, vozvrat: !t || t.vozvrat_mumkin !== 0 && t.vozvrat_mumkin !== false,
@@ -423,7 +431,12 @@ async function agentSavdolari(agent) {
       tolovHolat: pt ? pt.holat : (n(a.tolangan_summa) > 0.005 ? 'tasdiqlangan' : null),
       ...(pt ? { plastikKassa: pt.kassa || null, plastikSumma: n(pt.summa) } : {}),
       qatorlar: [...tov.values()]
-        .map(x => ({ ...x, dona: +x.dona.toFixed(3), summa: +x.summa.toFixed(2), narx: x.dona > EPS ? +(x.summa / x.dona).toFixed(2) : x.narx }))
+        .map(x => {
+          const kut = band.get(`${a.id}:${x.tovarId}`) || 0;
+          const narx = x.dona > EPS ? +(x.summa / x.dona).toFixed(2) : x.narx;
+          const dona = Math.max(0, +(x.dona - kut).toFixed(3));
+          return { ...x, dona, summa: +(narx * dona).toFixed(2), narx, ...(kut > EPS ? { kutilmoqda: +kut.toFixed(3) } : {}) };
+        })
         .filter(x => x.dona > EPS),
     };
   });
@@ -524,12 +537,31 @@ function qaytarishSorovi(b) {
 
 const qaytarishJavob = (q, takror = false) => ({
   qaytarishId: String(q.id), savdoId: String(q.ariza_id), summa: n(q.summa), yangiJami: n(q.yangi_jami),
+  // 2026-12-17: 'kutilmoqda' — admin tasdig'ini kutadi (summa/yangiJami taxminiy) | 'tasdiqlangan' | 'rad_etildi'
+  holat: q.holat || 'tasdiqlangan', ...(q.rad_sababi ? { radSababi: q.rad_sababi } : {}),
   ...(takror ? { takror: true } : {}),
 });
 
+/* 2026-12-17: shu sotuvdagi admin tasdig'ini KUTAYOTGAN qaytarishlar band qilgan miqdor (tovar bo'yicha) va naqd summa */
+async function kutilayotganBand(arizaId, t) {
+  const [qatorlar, [naqd]] = await Promise.all([
+    sequelize.query(`SELECT qq.tovar_id, COALESCE(SUM(qq.dona), 0) dona FROM savdo_qaytarish_qator qq
+        JOIN savdo_qaytarish q ON q.id = qq.qaytarish_id
+       WHERE q.ariza_id = :id AND q.holat = 'kutilmoqda' GROUP BY qq.tovar_id`, { replacements: { id: arizaId }, type: sequelize.QueryTypes.SELECT, transaction: t }),
+    sequelize.query(`SELECT COALESCE(SUM(summa), 0) s FROM savdo_qaytarish WHERE ariza_id = :id AND holat = 'kutilmoqda' AND tolov = 'naqd'`,
+      { replacements: { id: arizaId }, type: sequelize.QueryTypes.SELECT, transaction: t }),
+  ]);
+  return { tovar: new Map(qatorlar.map(x => [Number(x.tovar_id), n(x.dona)])), naqd: n(naqd && naqd.s) };
+}
+
 /* Sotuvga bog'langan qaytarish yadrosi (tranzaksiya ichida) — savdoQaytarish va savdoAlmashtirish (2026-11-28).
-   borini(t) — takror tekshiruvi (bo'lsa { takror }); telegram=false — xabar chaqiruvchida. */
-async function qaytarishYoz({ agent, sorov, mobilId, vaqt, t, borini = null, telegram = true }) {
+   borini(t) — takror tekshiruvi (bo'lsa { takror }); telegram=false — xabar chaqiruvchida.
+   2026-12-17 ADMIN TASDIG'I (utils/vozvratTasdiq.utils.js):
+     kutish=true  — faqat tekshiradi va 'kutilmoqda' yozuv saqlaydi (ombor, sotuv, balans, kassa, KPI, Telegram — YO'Q).
+                    Boshqa kutilayotgan qaytarishlar band qilgan miqdor va naqd hisobga olinadi.
+     mavjud=<SavdoQaytarish> — kutilayotgan yozuvni amalga oshiradi (yangi yozuv o'rniga shu yangilanadi, holat 'tasdiqlangan').
+     tasdiq — { id, nomi } tasdiqlagan foydalanuvchi. */
+async function qaytarishYoz({ agent, sorov, mobilId, vaqt, t, borini = null, telegram = true, kutish = false, mavjud = null, tasdiq = null }) {
     // QULF TARTIBI (mavjud hujjat): ariza → qatorlar → tovar → mijoz
     const ariza = await qulflabOl(ArizaModel, sorov.savdoId, t);
     if (!ariza) throw new HttpException(404, 'Sotuv topilmadi');
@@ -546,14 +578,19 @@ async function qaytarishYoz({ agent, sorov, mobilId, vaqt, t, borini = null, tel
 
     // Joriy (oldingi qaytarishlardan keyin qolgan) qiymatlar — xotirada kamaytirib boriladi
     const holat = new Map(qatorlar.map(q => [q.id, { q, jami_dona: n(q.jami_dona), dona: n(q.dona), summa: n(q.summa) }]));
+    // Kutish rejimida — boshqa kutilayotgan qaytarishlar band qilgani ayiriladi (tasdiqda o'zi band edi — ayirilmaydi)
+    const band = kutish ? await kutilayotganBand(ariza.id, t) : null;
+    const bandOl = (tovarId) => (band ? band.tovar.get(tovarId) || 0 : 0);
     const bolaklar = [];   // { qator, dona, summa, narx, yaroqli, sabab, tovar_id, tovar_nomi, turkum }
     for (const p of sorov.qatorlar) {
       const mos = qatorlar.filter(q => Number(q.tovar_id) === p.tovarId);
       if (!mos.length) throw new HttpException(400, `Tovar #${p.tovarId} bu sotuvda yo'q`);
-      const qoldi = r3(mos.reduce((s2, q) => s2 + holat.get(q.id).jami_dona, 0));
+      const qoldi = r3(mos.reduce((s2, q) => s2 + holat.get(q.id).jami_dona, 0) - bandOl(p.tovarId));
       if (p.dona > qoldi + 0.0005) {
-        throw new HttpException(400, `"${mos[0].tovar_nomi || `#${p.tovarId}`}" — qaytarish miqdori sotuvda qolganidan ko'p. Mumkin: ${Math.max(0, qoldi)}, so'raldi: ${p.dona}`);
+        const kut = bandOl(p.tovarId) > 0.0005 ? ` (${bandOl(p.tovarId)} — tasdiq kutayotgan vozvratda)` : '';
+        throw new HttpException(400, `"${mos[0].tovar_nomi || `#${p.tovarId}`}" — qaytarish miqdori sotuvda qolganidan ko'p. Mumkin: ${Math.max(0, qoldi)}${kut}, so'raldi: ${p.dona}`);
       }
+      if (band) band.tovar.set(p.tovarId, bandOl(p.tovarId) + p.dona);   // bitta so'rovda bir tovar ikki qatorda bo'lsa
       let kerak = p.dona;
       for (const q of mos) {
         if (kerak <= 0.0005) break;
@@ -579,8 +616,9 @@ async function qaytarishYoz({ agent, sorov, mobilId, vaqt, t, borini = null, tel
 
     const arizaYangi = { jami_summa: yangiJami };
     if (sorov.tolov === 'naqd') {
-      if (kamaydi > tolangan + 0.005) {
-        throw new HttpException(400, `Naqd qaytarish (${kamaydi}) shu sotuvda olingan naqddan (${tolangan}) ko'p — "qarzdan ayirish" ni tanlang`);
+      const kutNaqd = band ? band.naqd : 0;
+      if (kamaydi > tolangan - kutNaqd + 0.005) {
+        throw new HttpException(400, `Naqd qaytarish (${kamaydi}) shu sotuvda olingan naqddan (${r2(tolangan - kutNaqd)}${kutNaqd > 0.005 ? `, ${kutNaqd} — tasdiq kutayotgan vozvratda` : ''}) ko'p — "qarzdan ayirish" ni tanlang`);
       }
       arizaYangi.tolangan_summa = Math.max(0, r2(tolangan - kamaydi));
       // Naqd to'liq qaytdi, lekin summa qoldi — hujjat endi qarzga sotuv (hisobotlar naqd deb sanamasin)
@@ -590,19 +628,35 @@ async function qaytarishYoz({ agent, sorov, mobilId, vaqt, t, borini = null, tel
       arizaYangi.tolangan_summa = yangiJami;
     }
 
-    const qaytarish = await SavdoQaytarishModel.create({
-      mobil_id: mobilId, ariza_id: ariza.id, ariza_raqam: ariza.raqam, agent_id: agent.id, agent_nomi: agent.fullname,
+    const maydonlar = {
+      ariza_id: ariza.id, ariza_raqam: ariza.raqam, agent_id: agent.id, agent_nomi: agent.fullname,
       mijoz_id: ariza.mijoz_id, mijoz_nomi: ariza.mijoz_nomi, tolov: sorov.tolov, summa: kamaydi,
       yaroqli_summa: r2(bolaklar.filter(b => b.yaroqli).reduce((s2, b) => s2 + b.summa, 0)),
       yaroqsiz_summa: r2(bolaklar.filter(b => !b.yaroqli).reduce((s2, b) => s2 + b.summa, 0)),
-      eski_jami: eskiJami, yangi_jami: yangiJami, izoh: sorov.izoh, sana: vaqt,
-    }, { transaction: t });
+      eski_jami: eskiJami, yangi_jami: yangiJami,
+    };
+    let qaytarish;
+    if (mavjud) {
+      // Tasdiq: kutilgan yozuv yangilanadi (sana — agent so'ragan vaqt saqlanadi; harakatlar tasdiq vaqtida)
+      await SavdoQaytarishQatorModel.destroy({ where: { qaytarish_id: mavjud.id }, transaction: t });
+      await mavjud.update({
+        ...maydonlar, holat: 'tasdiqlangan', tasdiqlagan_id: tasdiq ? tasdiq.id : null,
+        tasdiqlagan_nomi: tasdiq ? tasdiq.nomi : null, tasdiq_vaqt: vaqt,
+      }, { transaction: t });
+      qaytarish = mavjud;
+    } else {
+      qaytarish = await SavdoQaytarishModel.create({
+        ...maydonlar, mobil_id: mobilId, izoh: sorov.izoh, sana: vaqt, holat: kutish ? 'kutilmoqda' : 'tasdiqlangan',
+      }, { transaction: t });
+    }
 
     const ombor = sotuvOmbori(agent), brakOmbor = brakOmbori(agent);
     await SavdoQaytarishQatorModel.bulkCreate(bolaklar.map(b => ({
       qaytarish_id: qaytarish.id, ariza_qator_id: b.qator.id, tovar_id: b.qator.tovar_id, tovar_nomi: b.qator.tovar_nomi,
       dona: b.dona, narx: b.narx, summa: b.summa, yaroqli: b.yaroqli, ombor: b.yaroqli ? ombor : brakOmbor, sabab: b.sabab,
     })), { transaction: t });
+    // Kutish: hech qanday harakat yo'q — admin tasdiqlaganda qaytarishYoz({ mavjud }) qayta hisoblab bajaradi
+    if (kutish) return { qaytarish, kamaydi, bolaklar, ariza, mijoz, kutilmoqda: true };
     await TovarRegisterModel.bulkCreate(bolaklar.map(b => ({
       tovar_id: b.qator.tovar_id, tovar_nomi: b.qator.tovar_nomi || '', turkum: b.qator.turkum || null,
       ombor: b.yaroqli ? ombor : brakOmbor, tur: 'qaytarma_kirim',
@@ -658,6 +712,15 @@ async function qaytarishYoz({ agent, sorov, mobilId, vaqt, t, borini = null, tel
       }, { t, mijozNomi: mijoz.nomi, kim: `${agent.diller ? 'Diller' : 'Agent'}: ${agent.fullname}` });
     }
     return { qaytarish, kamaydi, bolaklar, ariza, mijoz };
+}
+
+/* 2026-12-17: vozvrat / almashtirish — agent mijoz yonida (geo.utils SOTUV_RADIUS_M) */
+async function vozvratJoyTekshir(savdoId, agent, body, amal) {
+  const a = await ArizaModel.findByPk(savdoId, { attributes: ['id', 'agent_id', 'mijoz_id'] });
+  if (!a) throw new HttpException(404, 'Sotuv topilmadi');
+  if (Number(a.agent_id) !== Number(agent.id)) throw new HttpException(403, 'Bu sotuv sizga tegishli emas');
+  const m = a.mijoz_id ? await MijozModel.findByPk(a.mijoz_id, { attributes: ['id', 'lat', 'lng'] }) : null;
+  require('../../utils/geo.utils').sotuvJoyTekshir(m, body, amal);
 }
 
 class MobileAvtolavkaController {
@@ -1078,10 +1141,13 @@ class MobileAvtolavkaController {
     if (oldin) return takrorTekshir(oldin);
     // 2026-12-17: admin paneldagi tovar belgisi "Vozvrat mumkin"
     await tovarRuxsatTekshir(sorov.qatorlar, 'vozvrat_mumkin', "Bu tovarni vozvrat qilib bo'lmaydi");
+    // 2026-12-17: agent (diller emas) — faqat mijoz yonida (250 m) va admin tasdig'i bilan
+    const kutish = !agent.diller;
+    if (kutish) await vozvratJoyTekshir(sorov.savdoId, agent, req.body, 'Vozvrat');
 
     let natija;
     try {
-      natija = await sequelize.transaction((t) => qaytarishYoz({ agent, sorov, mobilId, vaqt, t, borini }));
+      natija = await sequelize.transaction((t) => qaytarishYoz({ agent, sorov, mobilId, vaqt, t, borini, kutish }));
     } catch (e) {
       if (takrorXato(e)) {
         const b = await borini();
@@ -1090,7 +1156,7 @@ class MobileAvtolavkaController {
       throw e;
     }
     if (natija.takror) return takrorTekshir(natija.takror);
-    ok(res, qaytarishJavob(natija.qaytarish), 'Qaytarish saqlandi');
+    ok(res, qaytarishJavob(natija.qaytarish), natija.kutilmoqda ? "Vozvrat yuborildi — admin tasdig'ini kutmoqda" : 'Qaytarish saqlandi');
   };
 
   /* 2026-11-28: POST savdoAlmashtirish/ — TOVAR ALMASHTIRISH: mijoz sotuvdagi tovarni qaytaradi, o'rniga boshqa tovar oladi.
@@ -1117,7 +1183,8 @@ class MobileAvtolavkaController {
     const vaqt = mobilVaqt(b.vaqt);
     const javob = (x, takror = false) => ({
       almashtirishId: String(x.id), raqam: x.raqam, savdoId: String(x.ariza_id), docNumber: x.ariza_raqam, qaytarishId: String(x.qaytarish_id),
-      qaytganSumma: n(x.qaytgan_summa), yangiSumma: n(x.yangi_summa), farq: n(x.farq), farqUsul: x.farq_usul, ...(takror ? { takror: true } : {}),
+      qaytganSumma: n(x.qaytgan_summa), yangiSumma: n(x.yangi_summa), farq: n(x.farq), farqUsul: x.farq_usul,
+      holat: x.holat || 'tasdiqlangan', ...(x.rad_sababi ? { radSababi: x.rad_sababi } : {}), ...(takror ? { takror: true } : {}),
     });
     const borini = (t) => (mobilId ? SavdoAlmashtirishModel.findOne({ where: { mobil_id: mobilId }, ...(t ? { transaction: t } : {}) }) : null);
     const takrorJavob = (x) => {
@@ -1129,40 +1196,29 @@ class MobileAvtolavkaController {
     // 2026-12-17: admin paneldagi tovar belgisi "Almashtirish mumkin" (qaytariladigan tovar); o'rniga istalgan tovar
     await tovarRuxsatTekshir(sorov.qatorlar, 'almashtirish_mumkin', "Bu tovarni almashtirib bo'lmaydi");
 
+    // 2026-12-17: faqat mijoz yonida (250 m)
+    await vozvratJoyTekshir(sorov.savdoId, agent, b, 'Almashtirish');
+
+    /* 2026-12-17 ADMIN TASDIG'I: yangi tovar mijozga hozir beriladi — yangi sotuv DARHOL (mashinadan chiqadi,
+       to'liq qarzga, Telegram xarid xabari). Qaytgan tovar (ombor, sotuv summasi, balans, KPI) va farq (naqd yoki
+       balans) — admin tasdiqlaganda (utils/vozvratTasdiq.utils.js). Rad etilsa yangi sotuv oddiy sotuv bo'lib qoladi. */
     let natija;
     try {
       natija = await sequelize.transaction(async (t) => {
         await require('../../utils/yukImzo.utils').sotuvBlokTekshir(agent, t);
-        // 1) Qaytarish (qiymati mijoz balansiga) — sotuv qulfi, tovar, mijoz
-        const q = await qaytarishYoz({ agent, sorov, mobilId: null, vaqt, t, telegram: false });
+        // 1) Qaytarish — faqat tekshiruv va 'kutilmoqda' yozuv
+        const q = await qaytarishYoz({ agent, sorov, mobilId: null, vaqt, t, telegram: false, kutish: true });
         if (!q.mijoz) throw new HttpException(400, "Mijozsiz sotuvda almashtirish yo'q");
-        const qaytgan = q.kamaydi;
-        const farq = r2(yangiSumma - qaytgan);
-        const tolangan = farq > 0.005 && farqUsul === 'naqd' ? farq : 0;
-        // 2) Yangi sotuv — shu tranzaksiyada (qaytgan yaroqli tovar ham qayta berilishi mumkin)
+        const qaytgan = q.kamaydi;   // taxminiy — tasdiqda qayta hisoblanadi
+        // 2) Yangi sotuv — darhol, to'liq qarzga
         const ariza = await S.createAriza({
           body: {
-            klientId: q.mijoz.id, products: yangi, currency: tolangan > 0 ? 'naqt' : 'qarz', tolanganSumma: tolangan,
-            vaqt: b.vaqt, komment: `Almashtirish: ${q.ariza.raqam || q.ariza.id} chekidan`,
+            klientId: q.mijoz.id, products: yangi, currency: 'qarz', tolanganSumma: 0,
+            vaqt: b.vaqt, lat: b.lat, long: b.long ?? b.lng,
+            komment: `Almashtirish: ${q.ariza.raqam || q.ariza.id} chekidan (qaytgan tovar admin tasdig'ida)`,
           },
-          agent, turi: 'sotish', tx: t, telegramsiz: true,
+          agent, turi: 'sotish', tx: t,
         });
-        // 3) Farq mijozga naqd qaytarildi — agent qo'lidagi puldan; balans qaytarishdagi oshishni qoplaydi
-        let kassaId = null;
-        if (farq < -0.005 && farqUsul === 'naqd') {
-          const m = await majburiyat(agent.id, t);
-          if (n(m.qolda) + 0.5 < -farq) {
-            throw new HttpException(400, `Qo'lingizdagi naqd (${Math.round(n(m.qolda))}) farqni (${Math.round(-farq)}) qaytarishga yetmaydi — "Balansga" ni tanlang`);
-          }
-          const k = await KassaModel.create({
-            tur: 'chiqim', kategoriya: 'sotuv_qaytarish', summa: -farq, tolov_usul: 'naqt',
-            manba_tur: 'savdo_almashtirish', manba_id: q.qaytarish.id, mijoz_id: q.mijoz.id, mijoz_nomi: q.mijoz.nomi,
-            izoh: `${q.ariza.raqam || q.ariza.id} — almashtirish farqi mijozga naqd qaytarildi`.slice(0, 255),
-            sana: vaqt, user_id: agent.id, agent_id: agent.id,
-          }, { transaction: t });
-          await MijozModel.decrement('balans', { by: -farq, where: { id: q.mijoz.id }, transaction: t });
-          kassaId = k.id;
-        }
         const yil = new Date().getFullYear();
         const { keyingiTartib, maksRaqam } = require('../../utils/qulf.utils');
         const tartib = await keyingiTartib(`ALM-${yil}`, () => maksRaqam('savdo_almashtirish', `ALM-${yil}`, t), t);
@@ -1171,27 +1227,16 @@ class MobileAvtolavkaController {
           mijoz_id: q.mijoz.id, mijoz_nomi: q.mijoz.nomi, asl_ariza_id: q.ariza.id, asl_raqam: q.ariza.raqam,
           qaytarish_id: q.qaytarish.id, ariza_id: ariza.id, ariza_raqam: ariza.raqam,
           qaytgan_summa: qaytgan, yangi_summa: n(ariza.jami_summa), farq: r2(n(ariza.jami_summa) - qaytgan), farq_usul: farqUsul,
-          kassa_id: kassaId, izoh: izohX || null, sana: vaqt,
+          kassa_id: null, izoh: izohX || null, sana: vaqt, holat: 'kutilmoqda',
         }, { transaction: t });
         await q.qaytarish.update({ izoh: `${alm.raqam}${izohX ? ' · ' + izohX : ''}`.slice(0, 500) }, { transaction: t });
-        // 4) Telegram — bitta xabar (yoqilgan bo'lsa yetmasa almashtirish saqlanmaydi)
-        const TG = require('../../utils/telegram.utils');
-        await TG.xabar(q.mijoz.id, 'almashtirish', async () => {
-          const mb = await MijozModel.findByPk(q.mijoz.id, { attributes: ['balans'], transaction: t });
-          const yq = await ArizaQatorModel.findAll({ where: { ariza_id: ariza.id }, raw: true, transaction: t });
-          return TG.almashtirishMatni({
-            raqam: alm.raqam, aslRaqam: q.ariza.raqam, xodim: agent.fullname, sana: vaqt, balans: mb ? mb.balans : 0,
-            qaytgan: await TG.nomlarniToldir(q.bolaklar.map(x => ({ tovar_id: x.qator.tovar_id, tovar_nomi: x.qator.tovar_nomi, narx: x.qator.narx, dona: x.dona, yaroqli: x.yaroqli })), t),
-            yangi: await TG.nomlarniToldir(yq, t), qaytganSumma: qaytgan, yangiSumma: n(ariza.jami_summa), farq: n(alm.farq), usul: farqUsul,
-          });
-        }, { t, mijozNomi: q.mijoz.nomi, kim: `Agent: ${agent.fullname}` });
         return { alm };
       });
     } catch (e) {
       if (takrorXato(e)) { const x = await borini(); if (x) return takrorJavob(x); }
       throw e;
     }
-    ok(res, javob(natija.alm), 'Almashtirish saqlandi');
+    ok(res, javob(natija.alm), "Almashtirish yuborildi — yangi tovar sotildi, qaytgan tovar admin tasdig'ini kutmoqda");
   };
 
   // POST pulTopshirish/ { mobilId, summa, izoh, vaqt, usul?, kassaId?, chekRasm? } — agent qo'lidagi naqdni topshiradi.
@@ -1341,7 +1386,7 @@ class MobileAvtolavkaController {
           qarzgaSotuv: bugungi.filter(a => !naqdMi(a)).reduce((s, a) => s + n(a.jami_summa), 0),
           naqdQolda: Math.max(0, undirildi - topshirildi),
           tashrif: new Set(tashriflar.map(t => t.mijoz_id)).size, reja: rejalar.length,
-          uzoqSotuv: bugungi.filter(a => n(a.masofa_m) > 300).length,
+          uzoqSotuv: bugungi.filter(a => n(a.masofa_m) > require('../../utils/geo.utils').SOTUV_RADIUS_M).length,
         },
         sorovlar: [], qabulKutilmoqda: [], kunYopish: null,
         buyurtma: { yangi: sanoq.yangi || 0, tasdiqlangan: sanoq.tasdiqlangan || 0, yigilmoqda: sanoq.yigilmoqda || 0, yolda: sanoq.yolda || 0, yetkazildi: sanoq.yetkazildi || 0, bekor: sanoq.bekor || 0 },
@@ -1379,3 +1424,5 @@ class MobileAvtolavkaController {
 }
 
 module.exports = new MobileAvtolavkaController();
+// 2026-12-17: admin tasdig'i (utils/vozvratTasdiq.utils.js) shu yadrodan foydalanadi
+module.exports.qaytarishYoz = qaytarishYoz;
