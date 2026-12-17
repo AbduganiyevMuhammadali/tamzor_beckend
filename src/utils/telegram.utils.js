@@ -451,14 +451,18 @@ function chekQoy(chek, izoh) {
   const k = kontekst.getStore();
   if (k) k.chek = { ...chek, izoh };
 }
-const chekQatorlar = (qq) => (qq || []).map(q => ({ nomi: q.tovar_nomi || q.tovar || 'Tovar', dona: n(q.jami_dona ?? q.dona), narx: n(q.narx), summa: q.summa !== undefined ? n(q.summa) : n(q.jami_dona ?? q.dona) * n(q.narx), yaroqli: q.yaroqli }));
+// 2026-12-17: miqdor — "166 dona (498 kg)" (utils/birlik.utils.js); B — birlikXarita
+const BR = require('./birlik.utils');
+const miqdor = (B, q, dona) => (B ? BR.birlikMatn(dona, BR.qatorTovari(B, q)) : son(dona));
+const chekQatorlar = (qq, B = null) => (qq || []).map(q => ({ nomi: q.tovar_nomi || q.tovar || 'Tovar', dona: n(q.jami_dona ?? q.dona), miqdor: miqdor(B, q, n(q.jami_dona ?? q.dona)), narx: n(q.narx), summa: q.summa !== undefined ? n(q.summa) : n(q.jami_dona ?? q.dona) * n(q.narx), yaroqli: q.yaroqli }));
 
 async function sotuvMatni({ ariza, qatorlar, balans, xodim, plastik = 0, naqd = 0, mijoz = null }) {
+  const B = await BR.birlikXarita(qatorlar);
   chekQoy({ tur: 'sotuv', raqam: ariza.raqam || '', sana: ariza.yetkazilgan_sana || ariza.createdAt || new Date(), sotuvchi: xodim || '',
-    qatorlar: chekQatorlar(qatorlar), chegirma: n(ariza.chegirma_summa), naqd: n(naqd), plastik: n(plastik), tolovSana: ariza.tolov_sana || null, balans },
+    qatorlar: chekQatorlar(qatorlar, B), chegirma: n(ariza.chegirma_summa), naqd: n(naqd), plastik: n(plastik), tolovSana: ariza.tolov_sana || null, balans },
   `🧾 Xarid: ${ariza.raqam || ''}\nJami: ${sum(ariza.jami_summa)}\n${qarzQatori(balans)}`);
   const qq = (qatorlar || []).filter(q => n(q.jami_dona ?? q.dona) > 0).slice(0, 40)
-    .map(q => `• ${q.tovar_nomi || 'Tovar'} — ${son(q.jami_dona ?? q.dona)} × ${sum(q.narx)} = ${sum(q.summa)}`);
+    .map(q => `• ${q.tovar_nomi || 'Tovar'} — ${miqdor(B, q, q.jami_dona ?? q.dona)} × ${sum(q.narx)} = ${sum(q.summa)}`);
   const jami = n(ariza.jami_summa);
   const qarzga = Math.max(0, jami - n(naqd) - n(plastik));
   const tolSana = ariza.tolov_sana ? String(ariza.tolov_sana).slice(0, 10) : '';
@@ -484,9 +488,10 @@ async function tolovMatni({ naqd = 0, plastik = 0, balans, xodim, sana, mijoz = 
 }
 
 async function vozvratMatni({ raqam, qatorlar, summa, usul, balans, xodim, sana, mijoz = null }) {
-  chekQoy({ tur: 'vozvrat', raqam: '', asosRaqam: raqam || '', sana: sana || new Date(), sotuvchi: xodim || '', qatorlar: chekQatorlar(qatorlar), summa: n(summa), usul, balans },
+  const B = await BR.birlikXarita(qatorlar);
+  chekQoy({ tur: 'vozvrat', raqam: '', asosRaqam: raqam || '', sana: sana || new Date(), sotuvchi: xodim || '', qatorlar: chekQatorlar(qatorlar, B), summa: n(summa), usul, balans },
     `↩️ Vozvrat (${raqam || ''} chekidan): ${sum(summa)} — ${usul === 'naqd' ? 'naqd qaytarildi' : 'qarzingizdan ayirildi'}\n${qarzQatori(balans)}`);
-  const qq = (qatorlar || []).slice(0, 40).map(q => `• ${q.tovar_nomi || q.tovar || 'Tovar'} — ${son(q.dona)}${q.yaroqli === false ? ' (yaroqsiz)' : ''}`);
+  const qq = (qatorlar || []).slice(0, 40).map(q => `• ${q.tovar_nomi || q.tovar || 'Tovar'} — ${miqdor(B, q, q.dona)}${q.yaroqli === false ? ' (yaroqsiz)' : ''}`);
   return render('vozvrat', {
     raqam: raqam || '', sana: sanaMatn(sana), xodim: xodim || '', tovarlar: qq.join('\n'), summa: sum(summa),
     usul: usul === 'naqd' ? 'sizga naqd qaytarildi' : 'qarzingizdan ayirildi', balans, mijoz: mijoz || '',
@@ -494,7 +499,8 @@ async function vozvratMatni({ raqam, qatorlar, summa, usul, balans, xodim, sana,
 }
 
 async function almashtirishMatni({ raqam, aslRaqam, xodim, sana, balans, qaytgan, yangi, qaytganSumma, yangiSumma, farq, usul }) {
-  chekQoy({ tur: 'almashtirish', raqam, asosRaqam: aslRaqam || '', sana: sana || new Date(), sotuvchi: xodim || '', qaytgan: chekQatorlar(qaytgan), yangi: chekQatorlar(yangi),
+  const B = await BR.birlikXarita([...(qaytgan || []), ...(yangi || [])]);
+  chekQoy({ tur: 'almashtirish', raqam, asosRaqam: aslRaqam || '', sana: sana || new Date(), sotuvchi: xodim || '', qaytgan: chekQatorlar(qaytgan, B), yangi: chekQatorlar(yangi, B),
     qaytganSumma: n(qaytganSumma), yangiSumma: n(yangiSumma), farq: n(farq), usul, balans },
   `🔄 Tovar almashtirildi: ${raqam} (${aslRaqam || ''} chekidan)\n${qarzQatori(balans)}`);
   const d = n(farq);
@@ -503,8 +509,8 @@ async function almashtirishMatni({ raqam, aslRaqam, xodim, sana, balans, qaytgan
       : `Farq ${sum(-d)} — ${usul === 'naqd' ? 'sizga naqd qaytarildi' : 'qarzingizdan ayirildi'}`;
   return render('almashtirish', {
     raqam, asl_raqam: aslRaqam || '', sana: sanaMatn(sana), xodim: xodim || '',
-    qaytgan: (qaytgan || []).map(q => `• ${q.tovar_nomi || 'Tovar'} — ${son(q.dona)}${q.yaroqli === false ? ' (yaroqsiz)' : ''}`).join('\n'),
-    yangi: (yangi || []).filter(q => n(q.jami_dona ?? q.dona) > 0).map(q => `• ${q.tovar_nomi || 'Tovar'} — ${son(q.jami_dona ?? q.dona)} × ${sum(q.narx)} = ${sum(q.summa)}`).join('\n'),
+    qaytgan: (qaytgan || []).map(q => `• ${q.tovar_nomi || 'Tovar'} — ${miqdor(B, q, q.dona)}${q.yaroqli === false ? ' (yaroqsiz)' : ''}`).join('\n'),
+    yangi: (yangi || []).filter(q => n(q.jami_dona ?? q.dona) > 0).map(q => `• ${q.tovar_nomi || 'Tovar'} — ${miqdor(B, q, q.jami_dona ?? q.dona)} × ${sum(q.narx)} = ${sum(q.summa)}`).join('\n'),
     qaytgan_summa: sum(qaytganSumma), yangi_summa: sum(yangiSumma), farq: sum(Math.abs(d)), farq_matni: farqMatni, balans,
   });
 }

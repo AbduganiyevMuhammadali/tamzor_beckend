@@ -135,15 +135,16 @@ async function mashinaTovarlari(agent) {
   const dNarx = agent.diller ? await Diller.narxlarOl(agent.id) : null;
   const [narx, tovarlar] = await Promise.all([
     dNarx ? Object.fromEntries(ids.map(id => [id, { chakana_narx: dNarx[String(id)] || 0 }])) : narxMap(ids),
-    ids.length ? TovarModel.findAll({ where: { id: { [Op.in]: ids } }, attributes: ['id', 'blokdagi_soni', 'turkum', 'olchov_birligi'], raw: true }) : [],
+    ids.length ? TovarModel.findAll({ where: { id: { [Op.in]: ids } }, attributes: ['id', 'blokdagi_soni', 'turkum', 'olchov_birligi', 'ogirlik'], raw: true }) : [],
   ]);
   // Turkum — tovar kartasidan (Sozlamalar → Turkumlar); register yozuvidagi eski nom faqat zaxira
-  const blok = {}, tk = {}, olchov = {}; tovarlar.forEach(t => { blok[t.id] = Math.max(1, +t.blokdagi_soni || 1); tk[t.id] = t.turkum || ''; olchov[t.id] = t.olchov_birligi || ''; });
+  // 2026-12-17: ogirlik — 1 dona necha kg (ilovada "166 dona (498 kg)")
+  const blok = {}, tk = {}, olchov = {}, ogr = {}; tovarlar.forEach(t => { blok[t.id] = Math.max(1, +t.blokdagi_soni || 1); tk[t.id] = t.turkum || ''; olchov[t.id] = t.olchov_birligi || ''; ogr[t.id] = +t.ogirlik || 0; });
   const qatorlar = ids.map(id => {
     const q = +map[id].qoldiq.toFixed(3), nx = narx[id]?.chakana_narx || 0;
     return {
       tovarId: String(id), tovar: map[id].tovar_nomi, turkum: tk[id] || map[id].turkum || '',
-      blokdagiSoni: blok[id] || 1, countType: olchov[id] || 'dona', qoldiq: q, narx: nx, summa: +(q * nx).toFixed(2),
+      blokdagiSoni: blok[id] || 1, countType: olchov[id] || 'dona', ogirlik: ogr[id] || 0, qoldiq: q, narx: nx, summa: +(q * nx).toFixed(2),
     };
   }).sort((a, b) => a.tovar.localeCompare(b.tovar));
   return {
@@ -232,14 +233,14 @@ async function holatHisobla(agent, sana, tayyorMashina = null) {
 async function omborTovarlari(agent, where = { faol: true, turi: 'tovar' }) {   // xom ashyo mashinaga yuklanmaydi
   if (agent.diller) return [];   // diller asosiy ombordan yuklash so'ramaydi
   const tovarlar = await TovarModel.findAll({
-    where, attributes: ['id', 'nomi', 'turkum', 'blokdagi_soni', 'olchov_birligi'], order: [['nomi', 'ASC']], raw: true,
+    where, attributes: ['id', 'nomi', 'turkum', 'blokdagi_soni', 'olchov_birligi', 'ogirlik'], order: [['nomi', 'ASC']], raw: true,
   });
   const [asosiy, mashina, narx] = await Promise.all([
     yuklashQoldigi(), omborQoldiq(agentOmbori(agent.fullname)), narxMap(tovarlar.map(t => t.id)),
   ]);
   return tovarlar
     .map(t => ({
-      tovarId: String(t.id), tovar: t.nomi, turkum: t.turkum || '', countType: t.olchov_birligi || 'kg',
+      tovarId: String(t.id), tovar: t.nomi, turkum: t.turkum || '', countType: t.olchov_birligi || 'kg', ogirlik: +t.ogirlik || 0,
       blokdagiSoni: Math.max(1, +t.blokdagi_soni || 1),
       omborda: +(asosiy[t.id]?.qoldiq || 0).toFixed(3),
       mashinada: +(mashina[t.id]?.qoldiq || 0).toFixed(3),
@@ -397,11 +398,11 @@ async function agentSavdolari(agent) {
   // 2026-12-16: har qator tovarining o'lchov birligi (countType) — 'kg' bo'lsa vozvratda kasr miqdor (2 xonagacha)
   // 2026-12-17: vozvrat / almashtirish — admin paneldagi tovar belgilari (o'chiq bo'lsa ilovada qator bosilmaydi)
   const tIds = [...new Set(rows.flatMap(a => (a.qatorlar || []).map(q => q.tovar_id)).filter(Boolean))];
-  const tovInfo = new Map(tIds.length ? (await TovarModel.findAll({ where: { id: { [Op.in]: tIds } }, attributes: ['id', 'olchov_birligi', 'vozvrat_mumkin', 'almashtirish_mumkin'], raw: true, paranoid: false }))
+  const tovInfo = new Map(tIds.length ? (await TovarModel.findAll({ where: { id: { [Op.in]: tIds } }, attributes: ['id', 'olchov_birligi', 'ogirlik', 'vozvrat_mumkin', 'almashtirish_mumkin'], raw: true, paranoid: false }))
     .map(t => [t.id, t]) : []);
   const qatorBelgi = (id) => {
     const t = tovInfo.get(id);
-    return { countType: (t && t.olchov_birligi) || 'dona', vozvrat: !t || t.vozvrat_mumkin !== 0 && t.vozvrat_mumkin !== false,
+    return { countType: (t && t.olchov_birligi) || 'dona', ogirlik: (t && +t.ogirlik) || 0, vozvrat: !t || t.vozvrat_mumkin !== 0 && t.vozvrat_mumkin !== false,
       almashtirish: !t || t.almashtirish_mumkin !== 0 && t.almashtirish_mumkin !== false };
   };
   return rows.map(a => {

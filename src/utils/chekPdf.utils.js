@@ -74,8 +74,10 @@ function maket(c) {
   const tovarlar = (qq) => {
     for (const q of qq) {
       chap(`${q.nomi || 'Tovar'}${q.yaroqli === false ? ' (yaroqsiz)' : ''}`);
-      if (n(q.narx) > 0) ikki(`  ${son(q.dona)} x ${s(q.narx)}`, s(q.summa ?? n(q.dona) * n(q.narx)));
-      else chap(`  ${son(q.dona)}`);
+      // 2026-12-17: miqdor birlik bilan — "3 dona (9 kg)" (telegram.utils chekQatorlar → birlik.utils)
+      const m = q.miqdor || son(q.dona);
+      if (n(q.narx) > 0) ikki(`  ${m} x ${s(q.narx)}`, s(q.summa ?? n(q.dona) * n(q.narx)));
+      else chap(`  ${m}`);
     }
   };
 
