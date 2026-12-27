@@ -105,6 +105,7 @@ router.get('/mijozCheklar',        mobileAuth(), h(c.mijozCheklar));   // 20.1 m
 router.get('/getSellsReport',      mobileAuth(), h(c.getSellsReport));
 router.get('/getSellsReportMonth', mobileAuth(), h(c.getSellsReportMonth));
 router.get('/agentKpi',            mobileAuth(), h(c.agentKpi));   // 2026-11-27: agentning oylik KPI'si
+router.get('/agentOylik',          mobileAuth(), h(c.agentOylik)); // 2026-12-27: agent / super agentning o'z oyligi
 router.get('/getBranches',         mobileAuth(), h(c.getBranches));
 router.get('/getCircleReports',    mobileAuth(), h(c.getCircleReports));
 router.get('/getLinearReports',    mobileAuth(), h(c.getLinearReports));

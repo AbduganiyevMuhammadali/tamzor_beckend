@@ -108,6 +108,7 @@ module.exports = async function(app){
         app.use(`/api/v1/tahlil`,         tahlilRouter);
         app.use(`/api/v1/buyumlar`,       buyumRouter);
         app.use(`/api/v1/dillerlar`,      dillerRouter);
+        app.use(`/api/v1/oylik`,          require('../routes/oylik.route'));   // 2026-12-27: KPI oylik (agent, super agent)
         app.use(MOBILE_PREFIXES,          mobileRouter);
 
         // 404 error

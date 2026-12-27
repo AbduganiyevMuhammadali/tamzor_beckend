@@ -32,6 +32,8 @@ if (!secret_jwt || String(secret_jwt).length < 16) {
         console.log(`🚀 Server running on port ${port}!`);
         // 2026-11-28: Telegram mijoz boti (TELEGRAM_BOT_TOKEN bo'lsa) — long polling
         require('./utils/telegram.utils').botniIshgaTushir().catch((e) => console.error('[telegram]', e.message));
+        // 2026-12-27: KPI oylik — agentlar qarzining kunlik surati (oy oxiri qarz bonusi uchun)
+        require('./utils/kpiOylik.utils').suratIshchisi();
     })
         .on('error', (e) => {
             console.log('Error happened: ', e.message)

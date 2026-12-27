@@ -1,7 +1,7 @@
 const { Op, fn, col } = require('sequelize');
 const { ArizaModel } = require('../../models/ariza.model');
 const TerritoriyaModel = require('../../models/territoriya.model');
-const { ok, requireRole } = require('./shared');
+const { ok, fail, requireRole } = require('./shared');
 const { agentKpi } = require('../../utils/agentKpi.utils');
 
 const parseDate = (s) => (s ? new Date(String(s).replace(/\./g, '-')) : null);
@@ -49,6 +49,16 @@ class MobileHisobotController {
     if (!requireRole(req, res, 'agent')) return;
     require('../../utils/superKuzatuv.utils').tekshir(req, 'kpi');
     ok(res, await agentKpi(req.currentAgent, req.query.oy));
+  };
+
+  // 2026-12-27: GET agentOylik?oy=YYYY-MM — agent / super agentning O'Z oyligi (utils/kpiOylik.utils.js).
+  // Super agent kuzatuv rejimida (x-kuzat-agent) boshqa agent oyligi ko'rsatilmaydi.
+  agentOylik = async (req, res, next) => {
+    if (!requireRole(req, res, 'agent')) return;
+    if (req.superAgent) return fail(res, "Kuzatuvda oylik ko'rsatilmaydi", 403);
+    if (req.currentAgent.diller) return fail(res, 'Dillerga oylik hisoblanmaydi', 403);
+    const r = await require('../../utils/kpiOylik.utils').hisobla(req.query.oy, { agentId: req.currentAgent.id });
+    ok(res, { oy: r.oy, holat: r.holat, joriy: r.joriy === undefined ? false : r.joriy, natija: r.agentlar[0] || r.superlar[0] || null });
   };
 
   // 12.5 getSellsReport → data MASSIV (ilova birinchi elementni oladi)

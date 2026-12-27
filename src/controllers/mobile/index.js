@@ -109,6 +109,7 @@ module.exports = {
   getSellsReport: hisobot.getSellsReport,
   getSellsReportMonth: hisobot.getSellsReportMonth,
   agentKpi: hisobot.agentKpi,   // 2026-11-27
+  agentOylik: hisobot.agentOylik,   // 2026-12-27
   getBranches: hisobot.getBranches,
   getCircleReports: hisobot.getCircleReports,
   getLinearReports: hisobot.getLinearReports,
