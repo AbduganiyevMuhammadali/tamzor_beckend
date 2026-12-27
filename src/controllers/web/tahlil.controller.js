@@ -13,6 +13,8 @@
  *   xodim          — bitta xodim: savdo va foyda, reja, tashrif, naqd topshirish, qarz, mashina kunlari
  *   biznes         — biznes holati: balans, sof foyda, salomatlik ko'rsatkichlari
  *   reyting        — mijozlar reytingi: kim ishonchli, kim xavfli, nega rad etishadi, kim va'da berdi
+ *   agentQarz      — agentlar hisob-kitobi: do'kon qarzi, astatka, umumiy qarz, qo'lidagi naqd (viloyat bo'yicha)
+ *   agentMasofa    — agent kuniga qancha km yurgani (GPS), agent × kun
  *
  * Qoidalar (tannarx, davr, ichki ko'chirish) — utils/tahlil.utils.js da.
  */
@@ -1152,6 +1154,20 @@ class TahlilController {
       balans, korsatkich, oylik,
       pul: { kirim: kassaD.kirim, chiqim: kassaD.chiqim, sof: kassaD.sof, xarid: kirimD.summa },
     });
+  };
+
+  /* GET /tahlil/agent-qarz?territoriya_id — AGENTLAR HISOB-KITOBI (hozirgi holat, davr yo'q):
+     har agent uchun do'kon qarzi + agentdagi qoldiq (astatka) + qo'lidagi naqd = umumiy qarz, viloyat bo'yicha.
+     Qoidalar — utils/agentQarz.utils.js. */
+  agentQarz = async (req, res) => {
+    const territoriya_id = parseInt(req.query.territoriya_id, 10) || null;
+    res.send(await require('../../utils/agentQarz.utils').agentHisoblari({ territoriya_id }));
+  };
+
+  /* GET /tahlil/agent-masofa?dan&gacha&agent_id&territoriya_id[&iz=1] — AGENT KUNIGA QANCHA YO'L YURGANI (km),
+     mobil GPS nuqtalaridan, har kun alohida. Qoidalar — utils/agentMasofa.utils.js. */
+  agentMasofa = async (req, res) => {
+    res.send(await require('../../utils/agentMasofa.utils').agentMasofa(req.query));
   };
 }
 
