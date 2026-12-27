@@ -15,6 +15,14 @@
  *   - Hudud (territoriya) va toifa nomi bo'yicha topiladi, bo'lmasa yaratiladi.
  *   - Mas'ul shaxs → agent: ilova bergan xarita bo'yicha (mavjud agent id | 'yangi' — agent yaratiladi | null — biriktirilmaydi).
  *   - Eski tizim tarixi (birinchi/oxirgi savdo, xaridlar soni, ko'chirilgan qarz) yangi mijoz izohiga yoziladi.
+ *   - Bir necha varaqli Excel (har varaq — bitta agentning mijozlari, varaq nomi = agent): hamma varaq bitta
+ *     ro'yxatga qo'shiladi, varaq nomi «Varaq (agent)» ustuni bo'lib mas'ul shaxs o'rnida turadi — bitta
+ *     yuklashda hamma agentning hamma mijozi kiradi. Varaqlardagi ustunlar sarlavha nomi bo'yicha birlashadi.
+ *   - Eski tizim ID ustuni bo'lsa ("ИД клиента"), mijoz shu ID bo'yicha topiladi (izohda "Eski tizim ID: <id>") —
+ *     qayta yuklash takror yaratmaydi; ID bor faylda bir xil nom/telefon xato emas (boshqa-boshqa do'konlar).
+ *   - Tizimda BOSHQA agentga (diller ham) biriktirilgan mijoz standart holatda o'zgartirilmaydi va takror
+ *     yaratilmaydi — u boshqa agentning ishlayotgan mijozi. sozlama.agentKochir=true bo'lsa fayldagi agentga o'tadi.
+ *   - Tizimdagi bitta mijozga fayldan faqat bitta qator moslanadi.
  */
 const ExcelJS = require('exceljs');
 const { MijozModel, TerritoriyaModel, MijozKategoriyaModel, AgentModel } = require('../../models/index');
@@ -23,19 +31,35 @@ const sequelize = require('../../db/db-sequelize');
 
 const MAX_QATOR = 5000;
 const KUNLAR = ['Du', 'Se', 'Ch', 'Pa', 'Ju', 'Sh', 'Ya'];
+/* Ko'p varaqli faylda qo'shiladigan ustun: varaq nomi (= agent) */
+const VARAQ_USTUN = 'Varaq (agent)';
+const VARAQ_KALIT = 'varaq (agent)';
+/* Rus/qisqa kun nomlari → bizning qisqartma; raqam 1–7 = Du…Ya */
+const KUN_SINONIM = { 'пн': 'Du', 'вт': 'Se', 'ср': 'Ch', 'чт': 'Pa', 'пт': 'Ju', 'сб': 'Sh', 'вс': 'Ya', 'mo': 'Du', 'tu': 'Se', 'we': 'Ch', 'th': 'Pa', 'fr': 'Ju', 'sa': 'Sh', 'su': 'Ya' };
+/* Boshqa tizim toifa nomlari → tizimdagi nomlar (birinchi topilgani olinadi) */
+const TOIFA_SINONIM = {
+  'супермаркеты': ['supermarket', 'supermarketlar'], 'супермаркет': ['supermarket', 'supermarketlar'],
+  'розница': ['chakana savdo', 'chakana'], 'розничная торговля': ['chakana savdo', 'chakana'],
+  'оптовая торговля': ['ulgurji savdo', 'ulgurji', 'optom'], 'опт': ['ulgurji savdo', 'ulgurji', 'optom'],
+  'horeca': ['horeca'], 'хорека': ['horeca'],
+};
 
 /* Bizning maydonlar va ular fayl sarlavhasida qanday atalishi mumkinligi (ustuvorlik tartibida) */
 const MAYDONLAR = [
   { k: 'nomi',            nom: 'Mijoz nomi',          majburiy: true,
-    kalitlar: ["to'liq ismi", 'mijoz nomi', 'nomi', 'mijoz', "do'kon", "do'kon nomi", 'name', 'название', 'наименование', 'клиент', 'fio', 'f.i.o'] },
+    kalitlar: ["to'liq ismi", 'mijoz nomi', 'nomi', 'mijoz', "do'kon", "do'kon nomi", 'name', 'название', 'наименование', 'клиент', 'название клиента', 'наименование клиента', 'fio', 'f.i.o'] },
+  { k: 'eski_id',         nom: 'Eski tizim ID',
+    kalitlar: ['eski id', 'eski tizim id', 'ид клиента', 'id клиента', 'client id', 'код клиента'] },
   { k: 'telefon',         nom: 'Telefon',
     kalitlar: ['telefon raqami', 'telefon', 'tel', 'phone', 'телефон', 'telefon 1'] },
   { k: 'telefon2',        nom: "Qo'shimcha telefon",
     kalitlar: ['telefon 2', "qo'shimcha telefon", 'kompaniya telefon raqami', 'tel 2', 'phone 2'] },
   { k: 'masul',           nom: "Mas'ul shaxs (agent)",
-    kalitlar: ["ma'sul shaxs fio", "mas'ul shaxs", "ma'sul shaxs", 'agent', 'agent nomi', 'agent fio', 'ответственный'] },
+    kalitlar: [VARAQ_KALIT, "ma'sul shaxs fio", "mas'ul shaxs", "ma'sul shaxs", 'agent', 'agent nomi', 'agent fio', 'ответственный', 'агент', 'торговый агент'] },
   { k: 'hudud',           nom: 'Hudud (tuman)',
-    kalitlar: ['hudud', 'tuman', 'territoriya', 'hudud (tuman)', 'kategoriya', 'район', 'регион', 'region'] },
+    kalitlar: ['hudud', 'tuman', 'territoriya', 'hudud (tuman)', 'kategoriya', 'район', 'регион', 'region', 'viloyat', 'город', 'область'] },
+  { k: 'tuman',           nom: "Tuman (manzilga qo'shiladi)",
+    kalitlar: ['территория', 'tuman / shahar'] },
   { k: 'toifa',           nom: 'Toifa (narx ro\'yxati)',
     kalitlar: ['toifa', 'mijoz toifasi', 'категория клиента'] },
   { k: 'holat',           nom: 'Holati',
@@ -47,7 +71,7 @@ const MAYDONLAR = [
   { k: 'mo_ljal',         nom: "Mo'ljal",
     kalitlar: ["mo'ljal", 'moljal', 'ориентир'] },
   { k: 'yuridik_nomi',    nom: 'Yuridik nomi',
-    kalitlar: ['yuridik nomi', 'yuridik nom', 'tashkilot', 'korxona', 'юридическое название'] },
+    kalitlar: ['yuridik nomi', 'yuridik nom', 'tashkilot', 'korxona', 'юридическое название', 'название фирмы', 'фирма'] },
   { k: 'inn',             nom: 'STIR (INN)',
     kalitlar: ['stir', 'inn', 'инн', 'stir (inn)'] },
   { k: 'bank',            nom: 'Bank',           kalitlar: ['bank', 'банк'] },
@@ -56,11 +80,12 @@ const MAYDONLAR = [
   { k: 'narx_turi',       nom: 'Narx turi',      kalitlar: ['narx turi', 'narx', 'тип цены'] },
   { k: 'kredit_limit',    nom: 'Kredit limiti',  kalitlar: ['kredit limiti', 'kredit limit', 'limit', 'кредитный лимит'] },
   { k: 'tolov_muddati_kun', nom: "To'lov muddati (kun)", kalitlar: ["to'lov muddati", "to'lov muddati (kun)", 'muddat', 'срок оплаты'] },
-  { k: 'tashrif_kunlari', nom: 'Tashrif kunlari', kalitlar: ['tashrif kunlari', 'kunlar', 'hafta kunlari', 'дни посещения'] },
+  { k: 'tashrif_kunlari', nom: 'Tashrif kunlari', kalitlar: ['tashrif kunlari', 'kunlar', 'hafta kunlari', 'дни посещения', 'дни посишения', 'дни визита'] },
   { k: 'sinf',            nom: 'Sinf (A–D)',     kalitlar: ['sinf', 'class', 'класс'] },
   { k: 'lat',             nom: 'Kenglik (lat)',  kalitlar: ['lat', 'latitude', 'kenglik', 'широта'] },
   { k: 'lng',             nom: 'Uzunlik (lng)',  kalitlar: ['lng', 'lon', 'long', 'longitude', 'uzunlik', 'долгота'] },
   { k: 'balans',          nom: 'Balans / qarz',  kalitlar: ['balans', 'qarz', 'qoldiq', 'saldo', 'баланс', 'долг', 'сальдо', 'balance'] },
+  { k: 'kontakt',         nom: "Kontakt shaxs (izohga)", kalitlar: ['kontakt shaxs', 'контактное лицо', 'contact'] },
   { k: 'izoh',            nom: 'Izoh',           kalitlar: ['izoh', 'eslatma', 'комментарий', 'примечание', 'comment', 'note'] },
   { k: 'birinchi_savdo',  nom: 'Birinchi savdo (tarix)', kalitlar: ['birinchi savdo', 'birinchi xarid', 'первая продажа'] },
   { k: 'oxirgi_savdo',    nom: 'Oxirgi savdo (tarix)',   kalitlar: ['oxirgi savdo', 'oxirgi xarid', 'последняя продажа'] },
@@ -72,7 +97,24 @@ const n = v => { const x = Number(v); return Number.isFinite(x) ? x : 0; };
 const norm = s => String(s ?? '').toLowerCase().replace(/[ʻʼ‘’`´']/g, "'").replace(/\s+/g, ' ').trim();
 const toza = s => String(s ?? '').replace(/[ʻʼ‘’`´]/g, "'").replace(/\s+/g, ' ').trim();
 const tel9 = s => { const d = String(s ?? '').replace(/\D/g, ''); return d.length >= 9 ? d.slice(-9) : ''; };
+/* Telefon to'g'ri shakldami (+998 va 9 raqam) */
+const telTogri = s => /^\+998\d{9}$/.test(String(s || ''));
 const bosh = v => v === null || v === undefined || String(v).trim() === '';
+
+/* Kirill → lotin (taqqoslash uchun, saqlanmaydi): "Самарканд" ≈ "Samarqand", "Навои" ≈ "Navoiy" */
+const KIRILL = { 'а':'a','б':'b','в':'v','г':'g','д':'d','е':'e','ё':'yo','ж':'j','з':'z','и':'i','й':'y','к':'k','л':'l','м':'m','н':'n','о':'o','п':'p','р':'r','с':'s','т':'t','у':'u','ф':'f','х':'x','ц':'ts','ч':'ch','ш':'sh','щ':'sh','ъ':'','ы':'i','ь':'','э':'e','ю':'yu','я':'ya','ў':'o','қ':'q','ғ':'g','ҳ':'h' };
+const lotin = s => norm(s).replace(/[а-яёўқғҳ]/g, c => KIRILL[c] ?? c);
+/* Joy nomi kaliti: lotin, apostrofsiz, "sh/t/tumani/viloyati/г./обл." kabi qo'shimchalarsiz */
+const JOY_QOSHIMCHA = new Set(['sh', 'sh.', 'shahar', 'shahri', 't', 't.', 'tuman', 'tumani', 'viloyat', 'viloyati', 'vil', 'vil.', 'g', 'g.', 'gorod', 'oblast', 'obl', 'obl.', 'rayon', 'r-n', 'resp', 'respublikasi']);
+const joyKalit = s => lotin(s).replace(/'/g, '').split(/[\s,()]+/).filter(t => t && !JOY_QOSHIMCHA.has(t)).join(' ');
+/* Ikki nom bir-biriga yaqinmi (imlo farqi: samarkand ↔ samarqand) */
+function yaqin(a, b) {
+  if (!a || !b) return false;
+  if (a === b) return true;
+  const L = Math.max(a.length, b.length);
+  if (Math.min(a.length, b.length) < 5) return false;
+  return levenshtein(a, b) <= (L >= 8 ? 2 : 1);
+}
 
 function telefonNormal(v) {
   const s = toza(v);
@@ -80,6 +122,10 @@ function telefonNormal(v) {
   const d = s.replace(/\D/g, '');
   if (d.length === 9) return '+998' + d;
   if (d.length === 12 && d.startsWith('998')) return '+' + d;
+  // "998998901234567" — kod ikki marta yozilgan
+  if (d.length === 15 && d.startsWith('998998')) return '+' + d.slice(3);
+  // "8 90 123 45 67" / "0901234567" — eski shakl
+  if (d.length === 10 && (d[0] === '8' || d[0] === '0')) return '+998' + d.slice(1);
   return s.slice(0, 20);
 }
 function sonParse(v) {
@@ -135,21 +181,38 @@ function levenshtein(a, b) {
   }
   return prev[k];
 }
-/* "Jahongir" ↔ "Johongir Saydullayev" kabi — ism bo'yicha taklif */
+/* Varaq / mas'ul shaxs nomi → agent taklifi. Nom so'zlari agent ismi so'zlari bilan solishtiriladi:
+   "Azizbek Kattaqorgon" → "Azizbek K" (K — Kattaqo'rg'on boshi), "Azizbek Samarqand" → "Azizbek",
+   "Jahongir" → "Johongir Saydullayev" (imlo farqi). Eng ko'p so'zi mos, ortiqcha so'zi kam agent tanlanadi. */
+const sozlar = s => lotin(s).replace(/'/g, '').split(/[\s,.()\-_/]+/).filter(Boolean);
+function sozMos(x, t) {
+  if (x === t) return 1;
+  if (t.length <= 2) return x.startsWith(t) ? 0.8 : 0;               // bosh harf: "K" ↔ "Kattaqorgon"
+  if (Math.min(x.length, t.length) >= 4 && (x.startsWith(t) || t.startsWith(x))) return 0.9;   // "Aziz" ↔ "Azizbek"
+  return yaqin(x, t) ? 0.85 : 0;
+}
 function agentTaklif(nom, agentlar) {
   const s = norm(nom); if (!s) return null;
   const aniq = agentlar.find(a => norm(a.fullname) === s); if (aniq) return aniq.id;
-  const bosh1 = s.split(' ')[0];
-  let eng = null, engMasofa = 3;
+  const ns = sozlar(nom);
+  if (!ns.length) return null;
+  let eng = null, engBall = 0, teng = false;
   for (const a of agentlar) {
-    const an = norm(a.fullname);
-    if (an.includes(s) || s.includes(an)) return a.id;
-    for (const tok of an.split(' ')) {
-      const d = levenshtein(bosh1, tok);
-      if (bosh1.length >= 5 && d < engMasofa) { engMasofa = d; eng = a.id; }
+    const as = sozlar(a.fullname);
+    if (!as.length) continue;
+    let ball = 0, kuchli = false;
+    const band = new Set();
+    for (const t of as) {
+      let b = 0, bi = -1;
+      ns.forEach((x, i) => { if (band.has(i)) return; const m = sozMos(x, t); if (m > b) { b = m; bi = i; } });
+      if (b > 0) { ball += b; band.add(bi); if (b >= 0.85 && t.length >= 3) kuchli = true; }
+      else ball -= 0.5;                                                  // agent ismida nomda yo'q so'z
     }
+    if (!kuchli || ball <= 0) continue;
+    if (ball > engBall + 1e-9) { eng = a.id; engBall = ball; teng = false; }
+    else if (Math.abs(ball - engBall) < 1e-9) teng = true;
   }
-  return engMasofa <= 2 ? eng : null;
+  return teng ? null : eng;
 }
 
 /* ── CSV ── */
@@ -174,28 +237,71 @@ function csvOqi(matn) {
 
 async function faylniOqi(file) {
   const nom = (file.originalname || '').toLowerCase();
-  let jadval;
   if (nom.endsWith('.csv') || nom.endsWith('.txt')) {
-    jadval = csvOqi(file.buffer.toString('utf8'));
-  } else {
-    const wb = new ExcelJS.Workbook();
-    try { await wb.xlsx.load(file.buffer); }
-    catch { throw new HttpException(400, "Fayl o'qilmadi — .xlsx (Excel 2007+) yoki .csv yuboring"); }
-    const ws = wb.worksheets.find(w => w.rowCount > 0) || wb.worksheets[0];
-    if (!ws) throw new HttpException(400, "Faylda varaq topilmadi");
-    jadval = [];
-    ws.eachRow({ includeEmpty: false }, (row) => {
-      const v = row.values.slice(1).map(katak);
-      jadval.push(v);
-    });
+    const jadval = csvOqi(file.buffer.toString('utf8'));
+    while (jadval.length && jadval[0].every(bosh)) jadval.shift();
+    if (!jadval.length) throw new HttpException(400, "Fayl bo'sh");
+    const ustunlar = jadval[0].map(h => toza(h));
+    const qatorlar = jadval.slice(1).filter(r => r.some(c => !bosh(c))).slice(0, MAX_QATOR)
+      .map(r => ustunlar.map((_, i) => (r[i] === undefined ? '' : r[i])));
+    return { ustunlar, qatorlar, raqamlar: qatorlar.map((_, i) => i + 2), varaqlar: [] };
   }
-  // Sarlavha — birinchi bo'sh bo'lmagan qator
-  while (jadval.length && jadval[0].every(bosh)) jadval.shift();
-  if (!jadval.length) throw new HttpException(400, "Fayl bo'sh");
-  const ustunlar = jadval[0].map(h => toza(h));
-  const qatorlar = jadval.slice(1).filter(r => r.some(c => !bosh(c))).slice(0, MAX_QATOR)
-    .map(r => ustunlar.map((_, i) => (r[i] === undefined ? '' : r[i])));
-  return { ustunlar, qatorlar };
+
+  const wb = new ExcelJS.Workbook();
+  try { await wb.xlsx.load(file.buffer); }
+  catch { throw new HttpException(400, "Fayl o'qilmadi — .xlsx (Excel 2007+) yoki .csv yuboring"); }
+  // Har varaq alohida o'qiladi (yashirin varaqlar tashlanadi); ma'lumotli varaqlar ro'yxati
+  const varaqlar = [];
+  for (const ws of wb.worksheets) {
+    if (ws.state && ws.state !== 'visible') continue;
+    const jadval = [];
+    ws.eachRow({ includeEmpty: false }, (row, raqam) => { jadval.push({ q: row.values.slice(1).map(katak), raqam }); });
+    const birinchi = jadval.findIndex(r => r.q.some(c => !bosh(c)));
+    if (birinchi < 0) continue;
+    const sarlavha = jadval[birinchi].q.map(h => toza(h));
+    const qatorlar = jadval.slice(birinchi + 1).filter(r => r.q.some(c => !bosh(c)));
+    if (!qatorlar.length) continue;
+    varaqlar.push({ nom: toza(ws.name) || `Varaq ${varaqlar.length + 1}`, sarlavha, qatorlar });
+  }
+  if (!varaqlar.length) throw new HttpException(400, "Fayl bo'sh");
+
+  // Bitta varaq — avvalgidek. Bir nechta — ustunlar sarlavha nomi bo'yicha birlashadi, boshiga varaq nomi qo'shiladi
+  const kop = varaqlar.length > 1;
+  const ustunlar = kop ? [VARAQ_USTUN] : [];
+  const ustunIdx = new Map();                     // norm(sarlavha) → umumiy ustun indeksi
+  for (const v of varaqlar) {
+    v.xarita = v.sarlavha.map((h, i) => {
+      // Sarlavhasiz ustun: bo'sh bo'lsa tashlanadi (masalan, chap chetdagi bo'sh ustun), to'ldirilgan bo'lsa nomlanadi
+      const k = norm(h);
+      if (!k) {
+        if (!v.qatorlar.some(r => !bosh(r.q[i]))) return -1;
+        const nomi = `${kop ? v.nom + ': ' : ''}Ustun ${i + 1}`;
+        ustunlar.push(nomi); return ustunlar.length - 1;
+      }
+      if (!ustunIdx.has(k)) { ustunlar.push(h); ustunIdx.set(k, ustunlar.length - 1); }
+      return ustunIdx.get(k);
+    });
+    // Sarlavha qatoridan o'ngda qolgan, sarlavhasiz ustunlar ham bo'lishi mumkin — ular yuqoridagi qoida bilan
+    const enKop = Math.max(0, ...v.qatorlar.map(r => r.q.length));
+    for (let i = v.sarlavha.length; i < enKop; i++) {
+      if (!v.qatorlar.some(r => !bosh(r.q[i]))) { v.xarita[i] = -1; continue; }
+      ustunlar.push(`${kop ? v.nom + ': ' : ''}Ustun ${i + 1}`); v.xarita[i] = ustunlar.length - 1;
+    }
+  }
+  const qatorlar = [], raqamlar = [], varaqIdx = [];
+  varaqlar.forEach((v, vi) => {
+    for (const r of v.qatorlar) {
+      if (qatorlar.length >= MAX_QATOR) return;
+      const q = ustunlar.map(() => '');
+      if (kop) q[0] = v.nom;
+      v.xarita.forEach((ui, i) => { if (ui >= 0 && r.q[i] !== undefined && r.q[i] !== null) q[ui] = r.q[i]; });
+      qatorlar.push(q); raqamlar.push(r.raqam); varaqIdx.push(vi);
+    }
+  });
+  return {
+    ustunlar, qatorlar, raqamlar,
+    varaqlar: kop ? varaqlar.map((v, vi) => ({ nom: v.nom, soni: varaqIdx.filter(x => x === vi).length, jami: v.qatorlar.length })) : [],
+  };
 }
 
 /* Avto moslash: har maydon uchun mos sarlavhalar ichidan eng to'liq to'ldirilgani */
@@ -229,6 +335,10 @@ function qatorniTayyorla(r, xarita, sozlama) {
   m.telefon = telefonNormal(ol('telefon'));
   m.telefon2 = telefonNormal(ol('telefon2'));
   if (m.telefon && tel9(m.telefon).length < 9) ogoh.push("telefon raqami to'liq emas");
+  else if (m.telefon && !telTogri(m.telefon)) ogoh.push(`telefon raqami noto'g'ri (${m.telefon.replace(/\D/g, '').length} raqam) — kartada tuzating`);
+  m.eski_id = toza(ol('eski_id')).slice(0, 60);
+  m.kontakt = toza(ol('kontakt')).slice(0, 100);
+  m.tuman = toza(ol('tuman')).slice(0, 100);
   m.masul = toza(ol('masul'));
   m.hudud = toza(ol('hudud'));
   m.toifa = toza(ol('toifa'));
@@ -236,7 +346,10 @@ function qatorniTayyorla(r, xarita, sozlama) {
   m.faol = holat ? !/nofaol|blok|arxiv|inactive|o'chir|yo'q|false|^0$|неактив|архив/.test(holat) : true;
   const turi = norm(ol('turi'));
   m.yuridik = !!turi && /yurid|mchj|ooo|llc|юрид|xk|ooo/.test(turi);
-  m.manzil = toza(ol('manzil')).slice(0, 255);
+  m.manzil = toza(ol('manzil'));
+  // Tuman manzil boshiga qo'shiladi (manzilda allaqachon yozilmagan bo'lsa): "Urgut t, Mengtepa"
+  if (m.tuman && !joyKalit(m.manzil).includes(joyKalit(m.tuman))) m.manzil = m.manzil ? `${m.tuman}, ${m.manzil}` : m.tuman;
+  m.manzil = m.manzil.slice(0, 255);
   m.mo_ljal = toza(ol('mo_ljal')).slice(0, 255);
   m.yuridik_nomi = toza(ol('yuridik_nomi')).slice(0, 200);
   m.inn = toza(ol('inn')).slice(0, 20);
@@ -250,10 +363,17 @@ function qatorniTayyorla(r, xarita, sozlama) {
   m.tolov_muddati_kun = muddat && muddat > 0 ? Math.round(muddat) : null;
   const kunlar = toza(ol('tashrif_kunlari'));
   if (kunlar) {
-    // "Du," kabi oxirgi ajratgich bo'sh bo'lak beradi — bo'sh bo'laklar tashlanadi
-    const t = kunlar.split(/[,;/ ]+/).filter(Boolean).map(x => x.slice(0, 2)).map(x => x[0].toUpperCase() + x.slice(1).toLowerCase()).filter(x => KUNLAR.includes(x));
-    m.tashrif_kunlari = t.length ? [...new Set(t)].join(', ') : null;
-    if (!t.length) ogoh.push("tashrif kunlari tushunarsiz (Du, Se, Ch… kutiladi)");
+    // "Du," kabi oxirgi ajratgich bo'sh bo'lak beradi — bo'sh bo'laklar tashlanadi.
+    // Raqam: 1 = Du … 7 = Ya ("1,3,5", "135"); rus qisqartmasi: Пн, Ср…; takror va tartib tuzatiladi
+    const t = [];
+    for (const x of kunlar.split(/[,;/ .]+/).filter(Boolean)) {
+      if (/^[1-7]+$/.test(x)) { for (const c of x) t.push(KUNLAR[Number(c) - 1]); continue; }
+      const q = x.slice(0, 2).toLowerCase();
+      const k = KUN_SINONIM[q] || (q[0].toUpperCase() + q.slice(1));
+      if (KUNLAR.includes(k)) t.push(k);
+    }
+    m.tashrif_kunlari = t.length ? KUNLAR.filter(k => t.includes(k)).join(', ') : null;
+    if (!t.length) ogoh.push("tashrif kunlari tushunarsiz (Du, Se, Ch… yoki 1–7 kutiladi)");
   } else m.tashrif_kunlari = null;
   const sinf = toza(ol('sinf')).toUpperCase();
   m.sinf = ['A', 'B', 'C', 'D'].includes(sinf) ? sinf : null;
@@ -274,10 +394,16 @@ function qatorniTayyorla(r, xarita, sozlama) {
   return { m, ogoh };
 }
 
+/* Mijoz izohidagi "Eski tizim ID: <id>" belgisi */
+const eskiIdOl = izoh => { const x = /Eski tizim ID: ([^\s·,;]+)/.exec(String(izoh || '')); return x ? x[1] : null; };
+
 /* Yangi mijoz izohi: fayl izohi + mijoz turi + eski tizim tarixi + ko'chirilgan qarz */
 function izohTuz(m, sana) {
   const q = [];
   if (m.izoh) q.push(m.izoh);
+  if (m.kontakt) q.push(`Kontakt: ${m.kontakt}`);
+  // Qayta importda shu ID bo'yicha topiladi (scripts/mijozlar-import.js bilan bir xil belgi)
+  if (m.eski_id) q.push(`Eski tizim ID: ${m.eski_id}`);
   if (m.yuridik) q.push('Yuridik shaxs');
   if (m.xaridlar_soni || m.birinchi_savdo || m.oxirgi_savdo) {
     const t = [];
@@ -301,7 +427,7 @@ class MijozImportController {
   /* POST /mijozlar/import/oqish  (multipart: file) */
   oqish = async (req, res) => {
     if (!req.file) throw new HttpException(400, 'Fayl yuborilmadi');
-    const { ustunlar, qatorlar } = await faylniOqi(req.file);
+    const { ustunlar, qatorlar, raqamlar, varaqlar } = await faylniOqi(req.file);
     const { xarita, toldirilgan } = avtoXarita(ustunlar, qatorlar);
     const agentlar = await AgentModel.findAll({ attributes: ['id', 'fullname', 'avtolavka'], where: { faol: true }, order: [['fullname', 'ASC']], raw: true });
     // Mas'ul shaxslar — nechta mijozi bor, qaysi agentga o'xshaydi
@@ -309,7 +435,18 @@ class MijozImportController {
     if (xarita.masul !== null) {
       const c = new Map();
       for (const r of qatorlar) { const v = toza(r[xarita.masul]); if (v) c.set(v, (c.get(v) || 0) + 1); }
-      for (const [nom, soni] of [...c.entries()].sort((a, b) => b[1] - a[1])) masullar.push({ nom, soni, taklif: agentTaklif(nom, agentlar) });
+      // Ko'p varaqli faylda varaq tartibida; aks holda mijoz soni bo'yicha
+      const tartib = varaqlar.length && xarita.masul === 0 ? [...c.entries()] : [...c.entries()].sort((a, b) => b[1] - a[1]);
+      for (const [nom, soni] of tartib) masullar.push({ nom, soni, taklif: agentTaklif(nom, agentlar) });
+      // Varaq agent bo'lsa — fayldagi "Агент" ustuni ichida kimlar yozilgani (yordam uchun): "Dilmurod 120, Narpay2 99"
+      if (varaqlar.length && xarita.masul === 0) {
+        const ai = ustunlar.findIndex((u, i) => i > 0 && ['агент', 'agent', 'торговый агент', "mas'ul shaxs", 'ответственный'].includes(norm(u)));
+        if (ai > 0) for (const ms of masullar) {
+          const ic = new Map();
+          for (const r of qatorlar) if (toza(r[0]) === ms.nom) { const v = toza(r[ai]); if (v) ic.set(v, (ic.get(v) || 0) + 1); }
+          ms.fayldaAgent = [...ic.entries()].sort((a, b) => b[1] - a[1]).map(([nom, soni]) => ({ nom, soni }));
+        }
+      }
     }
     res.send({
       faylNomi: req.file.originalname,
@@ -317,13 +454,14 @@ class MijozImportController {
       qatorlar,
       maydonlar: MAYDONLAR.map(m => ({ k: m.k, nom: m.nom, majburiy: !!m.majburiy })),
       xarita, masullar, agentlar,
+      varaqlar, raqamlar, varaqUstun: varaqlar.length ? 0 : null,
       jami: qatorlar.length, chegara: MAX_QATOR,
     });
   };
 
   /* POST /mijozlar/import  { qatorlar, xarita, agentXarita, sozlama, rejim } */
   import = async (req, res) => {
-    const { qatorlar, xarita = {}, agentXarita = {}, sozlama = {}, rejim = 'tekshir' } = req.body || {};
+    const { qatorlar, xarita = {}, agentXarita = {}, sozlama = {}, rejim = 'tekshir', raqamlar = null, varaqUstun = null } = req.body || {};
     if (!Array.isArray(qatorlar) || !qatorlar.length) throw new HttpException(400, "Qatorlar yo'q");
     if (qatorlar.length > MAX_QATOR) throw new HttpException(400, `Bir safarda ko'pi bilan ${MAX_QATOR} qator`);
     if (xarita.nomi === null || xarita.nomi === undefined) throw new HttpException(400, "«Mijoz nomi» ustuni tanlanmagan");
@@ -336,13 +474,15 @@ class MijozImportController {
     // bog'langan, shuning uchun alohida ulanish (lockT) butun ish davomida band qilinadi. Qulf
     // olingandan keyin mavjud mijozlar QAYTA o'qiladi va moslanadi, saqlash tranzaksiyasi commit
     // bo'lgach qulf qo'yib yuboriladi — ikki import bir xil mijozni ikki marta yaratmaydi.
-    if (!saqla) return this.#bajar(req, res, { qatorlar, xarita, agentXarita, sozlama, rejim, yangilash, saqla, bugun, sanaMatni });
+    const manba = { raqamlar: Array.isArray(raqamlar) && raqamlar.length === qatorlar.length ? raqamlar : null,
+      varaqUstun: Number.isInteger(varaqUstun) && varaqUstun >= 0 ? varaqUstun : null };
+    if (!saqla) return this.#bajar(req, res, { qatorlar, xarita, agentXarita, sozlama, rejim, yangilash, saqla, bugun, sanaMatni, manba });
     const lockT = await sequelize.transaction();
     try {
       const [q] = await sequelize.query("SELECT GET_LOCK('mijoz_import', 30) AS ok", { transaction: lockT, type: sequelize.QueryTypes.SELECT });
       if (Number(q && q.ok) !== 1) throw new HttpException(409, "Boshqa import hozir bajarilmoqda — birozdan so'ng qayta urinib ko'ring");
       try {
-        await this.#bajar(req, res, { qatorlar, xarita, agentXarita, sozlama, rejim, yangilash, saqla, bugun, sanaMatni });
+        await this.#bajar(req, res, { qatorlar, xarita, agentXarita, sozlama, rejim, yangilash, saqla, bugun, sanaMatni, manba });
       } finally {
         await sequelize.query("SELECT RELEASE_LOCK('mijoz_import')", { transaction: lockT }).catch(() => {});
       }
@@ -352,18 +492,21 @@ class MijozImportController {
     }
   };
 
-  async #bajar(req, res, { qatorlar, xarita, agentXarita, sozlama, rejim, yangilash, saqla, bugun, sanaMatni }) {
+  async #bajar(req, res, { qatorlar, xarita, agentXarita, sozlama, rejim, yangilash, saqla, bugun, sanaMatni, manba = {} }) {
     const [mavjud, hududlar, toifalar, agentlar] = await Promise.all([
-      MijozModel.findAll({ attributes: ['id', 'nomi', 'telefon', 'telefon2', 'manzil', 'mo_ljal', 'territoriya_id', 'kategoriya_id', 'agent_id', 'sinf', 'narx_turi', 'balans', 'kredit_limit', 'tolov_muddati_kun', 'inn', 'hisob_raqam', 'bank', 'mfo', 'yuridik_nomi', 'tashrif_kunlari', 'lat', 'lng', 'faol'], raw: true }),
+      MijozModel.findAll({ attributes: ['id', 'nomi', 'telefon', 'telefon2', 'manzil', 'mo_ljal', 'territoriya_id', 'kategoriya_id', 'agent_id', 'sinf', 'narx_turi', 'balans', 'kredit_limit', 'tolov_muddati_kun', 'inn', 'hisob_raqam', 'bank', 'mfo', 'yuridik_nomi', 'tashrif_kunlari', 'lat', 'lng', 'faol', 'izoh'], raw: true }),
       TerritoriyaModel.findAll({ raw: true }),
       MijozKategoriyaModel.findAll({ raw: true }),
       AgentModel.findAll({ attributes: ['id', 'fullname'], raw: true }),
     ]);
-    const telIndeks = new Map(), nomIndeks = new Map();
+    const telIndeks = new Map(), nomIndeks = new Map(), eskiIndeks = new Map();
     for (const m of mavjud) {
       for (const t of [m.telefon, m.telefon2]) { const k = tel9(t); if (k && !telIndeks.has(k)) telIndeks.set(k, m); }
       const nk = norm(m.nomi); if (nk && !nomIndeks.has(nk)) nomIndeks.set(nk, m);
+      const e = eskiIdOl(m.izoh); if (e) { if (!eskiIndeks.has(e)) eskiIndeks.set(e, []); eskiIndeks.get(e).push(m); }
     }
+    // Faylda eski tizim ID ustuni tanlangan — mijozlar shu ID bilan farqlanadi (bir xil nom/telefon — boshqa do'kon bo'lishi mumkin)
+    const eskiRejim = xarita.eski_id !== null && xarita.eski_id !== undefined;
     const hududMap = new Map(hududlar.map(h => [norm(h.nomi), h]));
     const toifaMap = new Map(toifalar.map(t => [norm(t.nomi), t]));
     const agentMap = new Map(agentlar.map(a => [a.id, a]));
@@ -381,49 +524,109 @@ class MijozImportController {
     // uzun nom bazada xato beradi yoki keyingi importda mavjudi bilan mos kelmaydi
     const NOM_MAX = 100;
     const qisqa = nom => toza(nom).slice(0, NOM_MAX).trim();
+    // Tizimdagi nom bilan moslash: aynan → kirill/lotin va "sh/t/viloyati" farqisiz → bitta yaqin nom
+    // ("Самарканд" → "Samarqand", "Навои" → "Navoiy", "Samarqand sh" → "Samarqand")
+    const yaqinTop = (nom, royxat) => {
+      const jk = joyKalit(nom); if (!jk) return null;
+      const aniq = royxat.find(x => joyKalit(x.nomi) === jk); if (aniq) return aniq;
+      const c = royxat.filter(x => yaqin(joyKalit(x.nomi), jk));
+      return c.length === 1 ? c[0] : null;
+    };
     const hududTanla = (nom) => {
       if (!nom || !qisqa(nom)) return null;
       const k = norm(qisqa(nom));
       if (hududMap.has(k)) return hududMap.get(k).id;
-      if (!yangiHududlar.has(k)) yangiHududlar.set(k, { nomi: qisqa(nom) });
-      return 'yangi:' + k;
+      const y = yaqinTop(nom, hududlar); if (y) { hududMap.set(k, y); return y.id; }
+      const jk = joyKalit(nom) || k;          // "Навои" va "Навои " — bitta yangi hudud
+      if (!yangiHududlar.has(jk)) yangiHududlar.set(jk, { nomi: qisqa(nom) });
+      return 'yangi:' + jk;
     };
     const toifaTanla = (nom) => {
       if (!nom || !qisqa(nom)) return null;
       const k = norm(qisqa(nom));
       if (toifaMap.has(k)) return toifaMap.get(k).id;
+      for (const sin of TOIFA_SINONIM[k] || []) if (toifaMap.has(sin)) { toifaMap.set(k, toifaMap.get(sin)); return toifaMap.get(k).id; }
+      const y = yaqinTop(nom, toifalar); if (y) { toifaMap.set(k, y); return y.id; }
       if (!yangiToifalar.has(k)) yangiToifalar.set(k, { nomi: qisqa(nom) });
       return 'yangi:' + k;
     };
 
     const natija = [];
-    const fayldaTel = new Map(), fayldaNom = new Map();
+    const fayldaTel = new Map(), fayldaNom = new Map(), fayldaEski = new Map();
+    const yangiAgentHudud = new Map();      // yangi agent → mijozlari eng ko'p turgan hudud (agent kartasiga)
+    const moslangan = new Map();            // tizimdagi mijoz id → unga moslangan fayl qatori
+    const boshqaAgentlar = new Map();       // tegilmagan mijozlar: agent nomi → soni
+    const agentKochir = sozlama.agentKochir === true;
     const xulosa = { jami: qatorlar.length, yangi: 0, yangilanadi: 0, ozgarishsiz: 0, xato: 0, qarzdorlar: 0, qarzJami: 0, ogohlantirish: 0 };
 
     qatorlar.forEach((r, i) => {
-      const n1 = i + 2;   // Excel'dagi qator raqami (1 — sarlavha)
-      const { m, ogoh } = qatorniTayyorla(Array.isArray(r) ? r : [], xarita, sozlama);
+      const row = Array.isArray(r) ? r : [];
+      const n1 = Number(manba.raqamlar?.[i]) || i + 2;   // Excel'dagi qator raqami (1 — sarlavha)
+      const varaq = manba.varaqUstun !== null && manba.varaqUstun !== undefined ? toza(row[manba.varaqUstun]) || null : null;
+      const joy = varaq ? `«${varaq}» ${n1}` : String(n1);   // xabarlarda: qaysi varaq, qaysi qator
+      const { m, ogoh } = qatorniTayyorla(row, xarita, sozlama);
       const agent = agentTanla(m.masul);
       const hududId = hududTanla(m.hudud);
       const toifaId = toifaTanla(m.toifa);
-      const qator = { n: n1, nomi: m.nomi, telefon: m.telefon, hudud: m.hudud || null, agent: agent.nom, masul: m.masul || null,
-        balans: m.balans, holat: 'yangi', sabab: null, ogoh, ozgarishlar: [] };
+      const qator = { n: n1, varaq, nomi: m.nomi, telefon: m.telefon, hudud: m.hudud || null, agent: agent.nom, masul: m.masul || null,
+        eski_id: m.eski_id || null, balans: m.balans, holat: 'yangi', sabab: null, ogoh, ozgarishlar: [] };
       if (!m.nomi) { qator.holat = 'xato'; qator.sabab = "Mijoz nomi bo'sh"; natija.push(qator); return; }
-      // Faylning o'zida takror
+      // Faylning o'zida takror. Eski ID bor qatorlar ID bo'yicha farqlanadi: bir xil nom yoki telefon —
+      // bir egasining ikki do'koni yoki "market" kabi umumiy nom, xato emas (ogohlantirish)
       const tk = tel9(m.telefon), nk = norm(m.nomi);
-      if (tk && fayldaTel.has(tk)) { qator.holat = 'xato'; qator.sabab = `Telefon ${fayldaTel.get(tk)}-qator bilan bir xil`; natija.push(qator); return; }
-      if (fayldaNom.has(nk)) { qator.holat = 'xato'; qator.sabab = `Nom ${fayldaNom.get(nk)}-qator bilan bir xil`; natija.push(qator); return; }
-      if (tk) fayldaTel.set(tk, n1);
-      fayldaNom.set(nk, n1);
+      const idBilan = eskiRejim && !!m.eski_id;
+      if (idBilan) {
+        if (fayldaEski.has(m.eski_id)) { qator.holat = 'xato'; qator.sabab = `Eski ID ${m.eski_id} ${fayldaEski.get(m.eski_id)}-qatorda ham bor`; natija.push(qator); return; }
+        fayldaEski.set(m.eski_id, joy);
+        if (tk && fayldaTel.has(tk)) qator.ogoh.push(`shu telefon ${fayldaTel.get(tk)}-qatorda ham bor`);
+        if (fayldaNom.has(nk)) qator.ogoh.push(`shu nom ${fayldaNom.get(nk)}-qatorda ham bor`);
+      } else {
+        if (tk && fayldaTel.has(tk)) { qator.holat = 'xato'; qator.sabab = `Telefon ${fayldaTel.get(tk)}-qator bilan bir xil`; natija.push(qator); return; }
+        if (fayldaNom.has(nk)) { qator.holat = 'xato'; qator.sabab = `Nom ${fayldaNom.get(nk)}-qator bilan bir xil`; natija.push(qator); return; }
+      }
+      if (tk && !fayldaTel.has(tk)) fayldaTel.set(tk, joy);
+      if (!fayldaNom.has(nk)) fayldaNom.set(nk, joy);
 
-      // Nom bo'yicha moslash faqat qatorda telefon bo'lmasa yoki tizimdagi mijozda telefon bo'lmasa —
-      // aks holda telefoni boshqa, nomi bir xil BOSHQA mijoz ustidan yozib yuborilardi
-      const nomBor = nomIndeks.get(nk) || null;
-      const bor = (tk && telIndeks.get(tk))
-        || (nomBor && (!tk || (!tel9(nomBor.telefon) && !tel9(nomBor.telefon2))) ? nomBor : null)
-        || null;
+      let bor = null;
+      if (idBilan) {
+        // 1) Eski ID — nomi yoki telefoni ham mos bo'lsa (boshqa tizimning shu raqamli ID si boshqa mijozni bosib ketmasin)
+        const telMos = c => tk && (tel9(c.telefon) === tk || tel9(c.telefon2) === tk);
+        bor = (eskiIndeks.get(m.eski_id) || []).find(c => norm(c.nomi) === nk || telMos(c)) || null;
+        // 2) Telefon — faqat o'zi eski ID siz mijoz bo'lsa (ID si boshqa — bu boshqa do'kon)
+        if (!bor && tk && telIndeks.has(tk)) {
+          const c = telIndeks.get(tk);
+          if (!eskiIdOl(c.izoh)) bor = c;
+          else qator.ogoh.push(`shu telefon tizimdagi «${c.nomi}» mijozida ham bor`);
+        }
+        // Nom bo'yicha moslanmaydi: ID li faylda bir xil nomli do'konlar ko'p
+      } else {
+        // Nom bo'yicha moslash faqat qatorda telefon bo'lmasa yoki tizimdagi mijozda telefon bo'lmasa —
+        // aks holda telefoni boshqa, nomi bir xil BOSHQA mijoz ustidan yozib yuborilardi
+        const nomBor = nomIndeks.get(nk) || null;
+        bor = (tk && telIndeks.get(tk))
+          || (nomBor && (!tk || (!tel9(nomBor.telefon) && !tel9(nomBor.telefon2))) ? nomBor : null)
+          || null;
+      }
+      // Boshqa agentning (dillerning) ishlayotgan mijozi — standart holatda tegilmaydi va takror yaratilmaydi
+      const begona = c => c.agent_id && agent.id !== null && String(agent.id) !== String(c.agent_id) && !agentKochir;
+      const tegilmadi = (c, sabab) => {
+        const an = agentMap.get(c.agent_id)?.fullname || `#${c.agent_id}`;
+        qator.holat = 'ozgarishsiz'; qator.boshqaAgent = an; qator.mavjudId = c.id;
+        qator.sabab = sabab(an);
+        boshqaAgentlar.set(an, (boshqaAgentlar.get(an) || 0) + 1);
+        natija.push(qator);
+      };
+      // Tizimdagi bitta mijozga bitta qator: keyingisi (ID li faylda — boshqa do'kon) yangi bo'ladi
+      if (bor && moslangan.has(bor.id)) {
+        if (!idBilan) { qator.holat = 'xato'; qator.sabab = `Tizimdagi «${bor.nomi}» ${moslangan.get(bor.id)}-qatorga allaqachon moslangan`; natija.push(qator); return; }
+        // Shu telefonli mijoz boshqa agentda — bu egasining do'konlari o'sha agent hududida, yaratilmaydi
+        if (begona(bor)) return tegilmadi(bor, an => `Telefoni tizimdagi «${bor.nomi}» bilan bir xil — ${an} mijozi, yaratilmadi`);
+        qator.ogoh.push(`telefoni tizimdagi «${bor.nomi}» bilan bir xil (u ${moslangan.get(bor.id)}-qatorga moslandi)`); bor = null;
+      }
       if (bor) {
         qator.mavjudId = bor.id;
+        moslangan.set(bor.id, joy);
+        if (begona(bor)) return tegilmadi(bor, an => `Tizimda «${bor.nomi}» nomi bilan bor — ${an} mijozi, tegilmadi`);
         if (!yangilash) { qator.holat = 'ozgarishsiz'; qator.sabab = 'Tizimda bor (yangilash o\'chirilgan)'; natija.push(qator); return; }
         const oz = [];
         const qoy = (k, yangi, eski) => { if (yangi !== null && yangi !== undefined && yangi !== '' && String(yangi) !== String(eski ?? '')) oz.push({ maydon: k, eski: eski ?? null, yangi }); };
@@ -456,6 +659,10 @@ class MijozImportController {
           izoh: izohTuz(m, sanaMatni), faol: m.faol,
         };
         if (m.balans !== null && m.balans < -0.5) { xulosa.qarzdorlar++; xulosa.qarzJami += -m.balans; }
+        if (typeof agent.id === 'string' && typeof hududId === 'number') {
+          const c = yangiAgentHudud.get(agent.id) || new Map();
+          c.set(hududId, (c.get(hududId) || 0) + 1); yangiAgentHudud.set(agent.id, c);
+        }
       }
       natija.push(qator);
     });
@@ -467,6 +674,7 @@ class MijozImportController {
       yangiHududlar: [...yangiHududlar.values()].map(h => h.nomi),
       yangiToifalar: [...yangiToifalar.values()].map(t => t.nomi),
       yangiAgentlar: [...yangiAgentlar.values()].map(a => a.fullname),
+      boshqaAgentlar: [...boshqaAgentlar.entries()].map(([nom, soni]) => ({ nom, soni })),
       qatorlar: natija.map(({ yozuv, ...q }) => q),
     };
     if (!saqla) return res.send(javob);
@@ -476,7 +684,12 @@ class MijozImportController {
       const hId = new Map(), tId = new Map(), aId = new Map();
       for (const [k, h] of yangiHududlar) { const r = await TerritoriyaModel.create({ nomi: h.nomi }, { transaction: t }); hId.set('yangi:' + k, r.id); }
       for (const [k, x] of yangiToifalar)  { const r = await MijozKategoriyaModel.create({ nomi: x.nomi }, { transaction: t }); tId.set('yangi:' + k, r.id); }
-      for (const [k, a] of yangiAgentlar)  { const r = await AgentModel.create({ fullname: a.fullname, faol: true, plan_summa: 0 }, { transaction: t }); aId.set('yangi:' + k, r.id); }
+      for (const [k, a] of yangiAgentlar) {
+        // Hudud — shu agentga tushgan mijozlarning eng ko'pi turgan (mavjud) hududi
+        const c = [...(yangiAgentHudud.get('yangi:' + k) || new Map()).entries()].sort((x, y) => y[1] - x[1]);
+        const r = await AgentModel.create({ fullname: a.fullname, faol: true, plan_summa: 0, territoriya_id: c.length ? c[0][0] : null }, { transaction: t });
+        aId.set('yangi:' + k, r.id);
+      }
       const haqiqiy = (v, map) => (typeof v === 'string' && v.startsWith('yangi:')) ? map.get(v) : v;
       for (const q of natija) {
         if (q.holat === 'yangi') {
