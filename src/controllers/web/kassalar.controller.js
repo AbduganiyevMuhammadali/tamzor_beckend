@@ -97,6 +97,10 @@ const topshiruvJson = (x) => ({
   usul: x.usul || 'naqd', chek_rasm: x.chek_rasm || null,
   kassa_id: x.kassa_id, kassa_nomi: x.kassa_nomi || null,
   tasdiqlagan_id: x.tasdiqlagan_id, tasdiqlagan_nomi: x.tasdiqlagan_nomi, tasdiq_vaqt: x.tasdiq_vaqt, rad_sababi: x.rad_sababi,
+  // 2026-12-28: 'firma' (kassaga) | 'super_agent' (agent naqdini super agentga — super agent tasdiqlaydi);
+  // tasdiq_manba: 'super_agent' (ilovada) | 'web' (favqulodda) | null
+  qabul_turi: x.qabul_turi || 'firma', super_agent_id: x.super_agent_id || null, super_agent_nomi: x.super_agent_nomi || null,
+  tasdiq_manba: x.tasdiq_manba || null,
   createdAt: x.createdAt,
 });
 
@@ -138,8 +142,9 @@ class KassalarController {
     if (territoriya_id) { const t = idOl(territoriya_id, 'territoriya_id'); rows = rows.filter(k => k.tur === 'naqd' || k.viloyatlar.some(v => v.id === t)); }
     const [[ag]] = await sequelize.query(`SELECT
         (SELECT COALESCE(SUM(CASE WHEN tur='kirim' THEN summa ELSE -summa END),0) FROM kassa WHERE agent_id IS NOT NULL AND kassa_id IS NULL AND tolov_usul='naqt')
-        - (SELECT COALESCE(SUM(summa),0) FROM pul_topshiruv WHERE holat='tasdiqlangan') qolda,
-        (SELECT COALESCE(SUM(summa),0) FROM pul_topshiruv WHERE holat='kutilmoqda') kt,
+        - (SELECT COALESCE(SUM(summa),0) FROM pul_topshiruv WHERE holat='tasdiqlangan' AND qabul_turi='firma') qolda,
+        (SELECT COALESCE(SUM(summa),0) FROM pul_topshiruv WHERE holat='kutilmoqda' AND qabul_turi='firma') kt,
+        (SELECT COALESCE(SUM(summa),0) FROM pul_topshiruv WHERE holat='kutilmoqda' AND qabul_turi='super_agent') ksa,
         (SELECT COALESCE(SUM(summa),0) FROM plastik_tolov WHERE holat='kutilmoqda') kp`);
     const kassalarda = [...b.kassalar.values()].reduce((s, x) => s + x.balans, 0);
     res.send({
@@ -148,6 +153,8 @@ class KassalarController {
         kassalarda: +kassalarda.toFixed(2),
         agentlar_qolida: +n(ag.qolda).toFixed(2),
         kutilmoqda_topshiruv: +n(ag.kt).toFixed(2),
+        // 2026-12-28: agentlar super agentga yuborgan, super agent javobini kutayotgan naqd (agentlar_qolida ichida)
+        kutilmoqda_super_agent: +n(ag.ksa).toFixed(2),
         kutilmoqda_plastik: +n(ag.kp).toFixed(2),
         // Kassaga ham, agentga ham bog'lanmagan (eski / qo'lda kassa_id siz) jurnal qoldig'i
         taqsimlanmagan: b.taqsimlanmagan,
@@ -309,10 +316,15 @@ class KassalarController {
   };
 
   /* ── Agent naqd topshiruvlari ── */
-  // GET /kassalar/topshiruvlar?holat=&usul=&agent_id=&kassa_id=&territoriya_id=&dan=&gacha=&page=&limit=
+  // GET /kassalar/topshiruvlar?holat=&usul=&qabul_turi=&super_agent_id=&agent_id=&kassa_id=&territoriya_id=&dan=&gacha=&page=&limit=
+  // 2026-12-28: qabul_turi — 'firma' (standart; eski sahifa super agentga topshiruvlarni ko'rmaydi) | 'super_agent' | 'hammasi'
   topshiruvRoyxat = async (req, res) => {
     const q = req.query;
     const w = ['1=1'], R = {};
+    const qt = q.qabul_turi ? String(q.qabul_turi) : 'firma';
+    if (!['firma', 'super_agent', 'hammasi'].includes(qt)) throw new HttpException(400, "qabul_turi: 'firma', 'super_agent' yoki 'hammasi'");
+    if (qt !== 'hammasi') { w.push('x.qabul_turi = :qt'); R.qt = qt; }
+    if (q.super_agent_id) { w.push('x.super_agent_id = :sa'); R.sa = idOl(q.super_agent_id, 'super_agent_id'); }
     if (q.holat) { if (!HOLATLAR.includes(q.holat)) throw new HttpException(400, `holat: ${HOLATLAR.join(', ')}`); w.push('x.holat = :holat'); R.holat = q.holat; }
     if (q.usul) { if (!['naqd', 'karta'].includes(q.usul)) throw new HttpException(400, "usul: 'naqd' yoki 'karta'"); w.push('x.usul = :usul'); R.usul = q.usul; }
     if (q.agent_id) { w.push('x.agent_id = :agent'); R.agent = idOl(q.agent_id, 'agent_id'); }
@@ -346,6 +358,19 @@ class KassalarController {
   topshiruvRad = async (req, res) => {
     const id = idOl(req.params.id);
     await P.topshiruvRad(id, req.currentUser, req.body && req.body.sabab);
+    res.send(await topshiruvBitta(id));
+  };
+  // 2026-12-28: FAVQULODDA — super agentga topshiruvni web super agent nomidan qabul qiladi / rad etadi (sabab majburiy)
+  // POST /topshiruvlar/:id/sa-tasdiqla { sabab }
+  saTopshiruvTasdiqla = async (req, res) => {
+    const id = idOl(req.params.id);
+    await P.saTopshiruvQabul(id, { user: req.currentUser }, { izoh: req.body && req.body.sabab });
+    res.send(await topshiruvBitta(id));
+  };
+  // POST /topshiruvlar/:id/sa-rad { sabab }
+  saTopshiruvRad = async (req, res) => {
+    const id = idOl(req.params.id);
+    await P.saTopshiruvRad(id, { user: req.currentUser }, req.body && req.body.sabab);
     res.send(await topshiruvBitta(id));
   };
 

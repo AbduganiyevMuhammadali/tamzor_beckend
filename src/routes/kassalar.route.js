@@ -33,6 +33,9 @@ router.get('/topshiruvlar',               ...view, h(c.topshiruvRoyxat));
 router.get('/topshiruvlar/:id',           ...view, h(c.topshiruvBitta));
 router.post('/topshiruvlar/:id/tasdiqla', ...approve, h(c.topshiruvTasdiqla));
 router.post('/topshiruvlar/:id/rad',      ...approve, h(c.topshiruvRad));
+// 2026-12-28: super agentga topshiruv — favqulodda web qabul/rad (sabab majburiy, audit 'web')
+router.post('/topshiruvlar/:id/sa-tasdiqla', ...approve, h(c.saTopshiruvTasdiqla));
+router.post('/topshiruvlar/:id/sa-rad',      ...approve, h(c.saTopshiruvRad));
 
 router.get('/:id',        ...view, h(c.bitta));
 router.post('/',          ...create, h(c.create));

@@ -7,7 +7,7 @@ const TovarRegisterModel = require('../../models/tovar_register.model');
 const { agentOmbori, agentBrakOmbori, AGENT_PREFIKS } = require('../../utils/ombor.utils');
 const bcrypt = require('bcryptjs');
 const sequelize = require('../../db/db-sequelize');
-const { majburiyat, majburiyatlar, agentPulTarix } = require('../../utils/agentPul.utils');
+const { majburiyat, majburiyatlar, agentPulTarix, saHolat } = require('../../utils/agentPul.utils');
 const { sanaTogrimi } = require('../../utils/tahlil.utils');
 const Diller = require('../../utils/diller.utils');
 
@@ -191,7 +191,8 @@ class AgentController {
       gacha: gacha ? new Date(new Date(`${gacha}T00:00:00`).getTime() + 864e5) : null,
       limit,
     });
-    const davr = { naqd: 0, qaytarish: 0, plastik_tasdiqlangan: 0, plastik_kutilmoqda: 0, topshiruv_tasdiqlangan: 0, topshiruv_kutilmoqda: 0 };
+    // 2026-12-28: qabul_* — super agent agentlardan qabul qilgani (tasdiqlangan zimmaga qo'shilgan) / javob kutayotgani
+    const davr = { naqd: 0, qaytarish: 0, plastik_tasdiqlangan: 0, plastik_kutilmoqda: 0, topshiruv_tasdiqlangan: 0, topshiruv_kutilmoqda: 0, qabul_tasdiqlangan: 0, qabul_kutilmoqda: 0 };
     for (const x of tarix) {
       if (x.tur === 'naqd') davr.naqd += x.summa;
       else if (x.tur === 'qaytarish') davr.qaytarish += x.summa;
@@ -199,6 +200,8 @@ class AgentController {
       else if (x.tur === 'plastik' && x.holat === 'kutilmoqda') davr.plastik_kutilmoqda += x.summa;
       else if (x.tur === 'topshiruv' && x.holat === 'tasdiqlangan') davr.topshiruv_tasdiqlangan += x.summa;
       else if (x.tur === 'topshiruv' && x.holat === 'kutilmoqda') davr.topshiruv_kutilmoqda += x.summa;
+      else if (x.tur === 'qabul' && x.holat === 'tasdiqlangan') davr.qabul_tasdiqlangan += x.summa;
+      else if (x.tur === 'qabul' && x.holat === 'kutilmoqda') davr.qabul_kutilmoqda += x.summa;
     }
     Object.keys(davr).forEach(k => { davr[k] = +davr[k].toFixed(2); });
     res.send({ agent: { id: agent.id, fullname: agent.fullname }, pul: await majburiyat(agent.id), davr, tarix });
@@ -264,6 +267,22 @@ class AgentController {
     if (agent && agent.super_agent && !superYangi) {
       const soni = await AgentModel.count({ where: { super_agent_id: agent.id }, transaction });
       if (soni) throw new HttpException(400, `${agent.fullname}ga ${soni} ta agent biriktirilgan — super agentlikni olishdan oldin ularni boshqa super agentga o'tkazing yoki biriktirishni olib tashlang`);
+      await this.saZimmaTekshir(agent, transaction, "super agentlikni olish");
+    }
+    // 2026-12-28: super agentni nofaol qilish — zimmasi bo'sh bo'lishi shart (qaror 13)
+    if (agent && agent.super_agent && superYangi && agent.faol && body.faol !== undefined && [false, 0, null, 'false', '0'].includes(body.faol)) {
+      await this.saZimmaTekshir(agent, transaction, 'nofaol qilish');
+    }
+    // 2026-12-28: super agentga kutilayotgan topshiruv bor ekan, super agentni almashtirib/olib bo'lmaydi (qaror 12)
+    if (agent && body.super_agent_id !== undefined) {
+      const eski = agent.super_agent_id ? Number(agent.super_agent_id) : null;
+      const yangi = body.super_agent_id === null || body.super_agent_id === '' ? null : Number(body.super_agent_id);
+      if (eski !== yangi) {
+        const h = await saHolat(agent.id, transaction);
+        if (h.kutilmoqdaYuborgan.soni) {
+          throw new HttpException(400, `${agent.fullname} super agentiga ${h.kutilmoqdaYuborgan.soni} ta topshiruv (${h.kutilmoqdaYuborgan.summa} so'm) yuborgan, javob kutilmoqda — avval super agent qabul qilsin yoki rad etsin (yoki Kassalar → Topshiruvlar → Super agentga: favqulodda), keyin almashtiring`);
+        }
+      }
     }
     if (body.super_agent_id === undefined || body.super_agent_id === null) return;
     const sid = Number(body.super_agent_id);
@@ -286,6 +305,16 @@ class AgentController {
         joriy = await AgentModel.findByPk(keyingi, { attributes: ['id', 'super_agent_id'], transaction });
       }
     }
+  };
+
+  /* 2026-12-28: super agent zimmasi bo'sh bo'lmasa (qo'lida naqd yoki kutilayotgan topshiruvlar) amal taqiqlanadi (qaror 13) */
+  saZimmaTekshir = async (agent, transaction, amal) => {
+    const h = await saHolat(agent.id, transaction);
+    const sab = [];
+    if (h.qolda > 0.5) sab.push(`zimmasida ${h.qolda} so'm naqd`);
+    if (h.kutilmoqdaQabul.soni) sab.push(`agentlardan ${h.kutilmoqdaQabul.soni} ta topshiruv javob kutmoqda (${h.kutilmoqdaQabul.summa} so'm)`);
+    if (h.kutilmoqdaFirma.soni) sab.push(`firmaga ${h.kutilmoqdaFirma.soni} ta topshiruvi tasdiq kutmoqda (${h.kutilmoqdaFirma.summa} so'm)`);
+    if (sab.length) throw new HttpException(400, `${agent.fullname}: ${sab.join('; ')} — ${amal}dan oldin pul firmaga topshirilib, topshiruvlar yopilishi kerak`);
   };
 
   /* ── PATCH /agents/:id ──────────────────────────────── */
@@ -355,6 +384,10 @@ class AgentController {
       if (!agent) throw new HttpException(404, 'Agent topilmadi');
       const q = await this.omborQoldigi(agent, t);
       if (q > 0.001) throw new HttpException(400, `"${agentOmbori(agent.fullname)}" omborida ${+q.toFixed(3)} birlik tovar bor — avval asosiy omborga qaytaring, keyin o'chiring`);
+      // 2026-12-28: super agent zimmasi / super agentga kutilayotgan topshiruv (PUL-SUPERAGENT-reja.md)
+      if (agent.super_agent) await this.saZimmaTekshir(agent, t, "o'chirish");
+      const sh = await saHolat(agent.id, t);
+      if (sh.kutilmoqdaYuborgan.soni) throw new HttpException(400, `${agent.fullname} super agentiga yuborgan ${sh.kutilmoqdaYuborgan.soni} ta topshiruv javob kutmoqda — avval yoping, keyin o'chiring`);
       if (agent.diller) {
         const dq = await Diller.dillerOmborJami(agent, t);
         if (dq > 0.001) throw new HttpException(400, `"Diller: ${agent.fullname}" omborida ${+dq.toFixed(3)} birlik tovar bor — avval dillerdan qaytaring, keyin o'chiring`);
@@ -440,9 +473,14 @@ class AgentController {
 
   /* ── PATCH /agents/:id/faol ─────────────────────────── */
   toggleFaol = async (req, res) => {
-    const agent = await AgentModel.findByPk(req.params.id);
-    if (!agent) throw new HttpException(404, 'Agent topilmadi');
-    await agent.update({ faol: !agent.faol });
+    const agent = await sequelize.transaction(async (t) => {
+      const agent = await AgentModel.findByPk(req.params.id, { transaction: t, lock: t.LOCK.UPDATE });
+      if (!agent) throw new HttpException(404, 'Agent topilmadi');
+      // 2026-12-28: super agentni nofaol qilish — zimmasi bo'sh bo'lishi shart (qaror 13)
+      if (agent.faol && agent.super_agent) await this.saZimmaTekshir(agent, t, 'nofaol qilish');
+      await agent.update({ faol: !agent.faol }, { transaction: t });
+      return agent;
+    });
     res.send({ id: agent.id, faol: agent.faol });
   };
 

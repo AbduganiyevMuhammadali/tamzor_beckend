@@ -69,6 +69,11 @@ PulTopshiruvModel.init({
   tasdiqlagan_nomi: { type: DataTypes.STRING(100), allowNull: true },
   tasdiq_vaqt:      { type: DataTypes.DATE, allowNull: true },
   rad_sababi:       { type: DataTypes.STRING(500), allowNull: true },
+  // 2026-12-28: 'firma' — kassaga (web tasdiqlaydi); 'super_agent' — agent naqdini super agentga (migrations/20261228000001)
+  qabul_turi:       { type: DataTypes.ENUM('firma', 'super_agent'), allowNull: false, defaultValue: 'firma' },
+  super_agent_id:   { type: DataTypes.INTEGER, allowNull: true },
+  super_agent_nomi: { type: DataTypes.STRING(100), allowNull: true },
+  tasdiq_manba:     { type: DataTypes.ENUM('super_agent', 'web'), allowNull: true },
 }, { sequelize, modelName: 'PulTopshiruvModel', tableName: 'pul_topshiruv', timestamps: true });
 
 /* Audit: kim, qachon, eski → yangi, sabab */

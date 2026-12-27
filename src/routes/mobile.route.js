@@ -133,6 +133,10 @@ router.post('/savdoAlmashtirish',  mobileAuth(), h(c.savdoAlmashtirish));   // 2
 router.post('/pulTopshirish',      mobileAuth(), h(c.pulTopshirish));      // 2026-11-22: agent naqdni kassaga topshiradi
 router.post('/agentXarajat',       mobileAuth(), h(c.agentXarajat));       // 2026-12-16: agent o'z naqdidan xarajat (tasdiq kutadi)
 router.get('/agentlarim',          mobileAuth(), h(c.agentlarim));         // super agent: biriktirilgan agentlar
+// 2026-12-28: super agent — agentlardan naqd qabul qilish (PUL-SUPERAGENT-reja.md)
+router.get('/superAgent/qabul',              mobileAuth(), h(c.saQabulRoyxat));
+router.post('/superAgent/qabul/:id/tasdiqla', mobileAuth(), h(c.saQabulTasdiqla));
+router.post('/superAgent/qabul/:id/rad',      mobileAuth(), h(c.saQabulRad));
 router.get('/agentSinxron',        mobileAuth(), h(c.agentSinxron));   // distributsiya agenti (zakaz) oflayn nusxasi
 router.post('/dillerNarxlari',     mobileAuth(), h(c.dillerNarxlari)); // 2026-11-29: diller narx ro'yxati
 router.post('/buyumHarakat',       mobileAuth(), h(c.buyumHarakat));   // 2026-11-28: buyum mijozga / mijozdan

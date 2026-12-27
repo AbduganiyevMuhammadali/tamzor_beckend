@@ -128,6 +128,10 @@ module.exports = {
   mijozNarxlari: avtolavka.mijozNarxlari,
   avtolavkaSinxron: avtolavka.avtolavkaSinxron,
   agentlarim: avtolavka.agentlarim,
+  // 2026-12-28: super agent — agentlardan naqd qabul qilish
+  saQabulRoyxat: avtolavka.saQabulRoyxat,
+  saQabulTasdiqla: avtolavka.saQabulTasdiqla,
+  saQabulRad: avtolavka.saQabulRad,
   savdoQaytarish: avtolavka.savdoQaytarish,
   savdoAlmashtirish: avtolavka.savdoAlmashtirish,   // 2026-11-28
   pulTopshirish: avtolavka.pulTopshirish,

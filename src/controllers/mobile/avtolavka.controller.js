@@ -38,7 +38,7 @@ const { qulflabOl, tovarlarniQulfla } = require('../../utils/qulf.utils');
 const { tzOffset, kunKey } = require('../../utils/tahlil.utils');
 const { agentKochirishlari } = require('../../utils/agentKochirish.utils');
 const { mobilBuyumlar } = require('../../utils/buyum.utils');
-const { agentPlastikKassalar, majburiyat, majburiyatlar, agentPulTarix, topshiruvYarat, kassaTekshir, chekRasmOl } = require('../../utils/agentPul.utils');
+const { agentPlastikKassalar, majburiyat, majburiyatlar, agentPulTarix, topshiruvYarat, kassaTekshir, chekRasmOl, naqdYonalishi } = require('../../utils/agentPul.utils');
 const {
   INCLUDE, EPS, bugun, sanaMi, n, lokalKun,
   raqamYarat, narxMap, omborQoldiq, yuklashQoldigi, qatorlarniTayyorla, kunHisobla, kunniQaytaOch, tavsiyaHisobla,
@@ -466,10 +466,11 @@ async function agentQisqa(agent, sana, viloyatlar, pul = null) {
 const PUL_TARIX_KUN = 30;
 async function pulBloki(agent) {
   const AX = require('../../utils/agentXarajat.utils');
-  const [m, tarix, turlar] = await Promise.all([
+  const [m, tarix, turlar, yon] = await Promise.all([
     majburiyat(agent.id),
     agentPulTarix(agent.id, { dan: new Date(Date.now() - PUL_TARIX_KUN * 24 * 3600 * 1000), limit: 500 }),
     AX.turlar(),
+    naqdYonalishi(agent),
   ]);
   const turNomi = new Map(turlar.map(t => [t.kod, t.nomi]));
   return {
@@ -482,6 +483,15 @@ async function pulBloki(agent) {
     topshirishMumkin: Math.max(0, r2(m.qolda - m.kutilmoqda_topshiruv - m.kutilmoqda_xarajat)),
     // 2026-12-16: agent xarajati toifalari (faol xarajat turlari) — "Xarajat qilish" oynasi uchun
     xarajatTurlari: turlar,
+    // 2026-12-28 (PUL-SUPERAGENT-reja.md): naqd qayerga topshiriladi — 'super_agent' | 'firma' | null (topshirib bo'lmaydi;
+    // naqdSabab — nega). superAgent — biriktirilgan super agent { id, nomi } | null. Karta har doim firmaga.
+    naqdQayerga: yon.naqdQayerga,
+    superAgent: yon.superAgent,
+    ...(yon.sabab ? { naqdSabab: yon.sabab } : {}),
+    // Super agent: agentlardan qabul qilingan (qolda ichida) va javob kutayotganlar
+    qabulQilindi: m.qabul_qilindi,
+    kutilmoqdaQabul: m.kutilmoqda_qabul,
+    kutilmoqdaQabulSoni: m.kutilmoqda_qabul_soni,
     tarix: tarix.map(x => ({
       id: x.id, sana: x.sana, tur: x.tur, summa: x.summa,
       ...(x.klient ? { klient: x.klient } : {}),
@@ -490,7 +500,12 @@ async function pulBloki(agent) {
       ...(x.sabab ? { sabab: x.sabab } : {}),
       ...(x.izoh ? { izoh: x.izoh } : {}),
       // 2026-11-23: topshiruv — usul ('naqd'|'karta') va kassa nomi (naqd: tasdiqgacha null); chek rasmi bo'lsa yo'li
-      ...(x.tur === 'topshiruv' ? { usul: x.usul || 'naqd', kassaNomi: x.kassa || null } : {}),
+      ...(x.tur === 'topshiruv' ? {
+        usul: x.usul || 'naqd', kassaNomi: x.kassa || null,
+        qabulTuri: x.qabul_turi || 'firma', ...(x.super_agent_nomi ? { superAgentNomi: x.super_agent_nomi } : {}),
+      } : {}),
+      // 2026-12-28: super agent — agentdan qabul (klient = agent ismi)
+      ...(x.tur === 'qabul' ? { agentId: String(x.agent_id), agentNomi: x.klient || '' } : {}),
       ...(x.chek_rasm ? { chekRasm: x.chek_rasm } : {}),
       ...(x.tur === 'xarajat' ? { kategoriya: x.kategoriya, kategoriyaNomi: turNomi.get(x.kategoriya) || x.kategoriya } : {}),
     })),
@@ -1113,9 +1128,68 @@ class MobileAvtolavkaController {
     const natija = [];
     const pullar = await majburiyatlar(agentlar.map(a => a.id));
     for (const a of agentlar) natija.push(await agentQisqa(a, sana, viloyatlar, pullar.get(a.id)));   // ketma-ket: pool to'lmasin
+    // 2026-12-28: shu agent super agentga yuborgan, javob kutayotgan naqd — kuzatuv ruxsatiga bog'liq emas (qaror 9)
+    const kut = new Map((await sequelize.query(`SELECT agent_id, COUNT(*) c, COALESCE(SUM(summa), 0) s FROM pul_topshiruv
+        WHERE super_agent_id = :id AND qabul_turi = 'super_agent' AND holat = 'kutilmoqda' GROUP BY agent_id`,
+      { replacements: { id: sup.id }, type: sequelize.QueryTypes.SELECT })).map(r => [String(r.agent_id), { soni: Number(r.c) || 0, summa: r2(n(r.s)) }]));
     // 2026-11-27: admin yopgan bo'limlar ro'yxat kartasida ham ko'rinmaydi
     const SK = require('../../utils/superKuzatuv.utils');
-    ok(res, natija.map(a => SK.qisqaFiltr(a, sup)));
+    ok(res, natija.map(a => ({ ...SK.qisqaFiltr(a, sup), sizgaKutilmoqda: kut.get(a.agentId) || { soni: 0, summa: 0 } })));
+  };
+
+  /* ── 2026-12-28: SUPER AGENT — agentlardan naqd qabul qilish (PUL-SUPERAGENT-reja.md) ──
+     Faqat super agentning o'zi (kuzatuv sarlavhasisiz), kuzatuv bo'lim ruxsatlariga bog'liq emas.
+     Qabul/rad — faqat onlayn (ilova navbatga qo'ymaydi). */
+  saSuperAgent(req) {
+    const sup = req.currentAgent;
+    if (req.kuzatuv || req.currentRole !== 'agent' || !sup || !sup.super_agent || sup.diller) {
+      throw new HttpException(403, 'Bu amal faqat super agent uchun');
+    }
+    return sup;
+  }
+
+  saQabulShakli(x) {
+    return {
+      topshiruvId: String(x.id), agentId: String(x.agent_id), agentNomi: x.agent_nomi || '', summa: n(x.summa),
+      izoh: x.izoh || null, sana: x.sana, holat: x.holat, sabab: x.rad_sababi || null,
+      tasdiqVaqt: x.tasdiq_vaqt || null, tasdiqlaganNomi: x.tasdiqlagan_nomi || null, tasdiqManba: x.tasdiq_manba || null,
+    };
+  }
+
+  // GET superAgent/qabul?holat=kutilmoqda|tasdiqlangan|rad_etildi&limit= — holatsiz: kutilmoqda + oxirgi 30 kun tarixi
+  saQabulRoyxat = async (req, res) => {
+    const sup = this.saSuperAgent(req);
+    const { PulTopshiruvModel } = require('../../models/kassalar.model');
+    const holat = req.query.holat ? String(req.query.holat) : null;
+    if (holat && !['kutilmoqda', 'tasdiqlangan', 'rad_etildi'].includes(holat)) throw new HttpException(400, "holat: kutilmoqda | tasdiqlangan | rad_etildi");
+    const limit = Math.min(500, Math.max(1, parseInt(req.query.limit, 10) || 200));
+    const where = { super_agent_id: sup.id, qabul_turi: 'super_agent' };
+    if (holat) where.holat = holat;
+    else where[Op.or] = [{ holat: 'kutilmoqda' }, { sana: { [Op.gte]: new Date(Date.now() - 30 * 24 * 3600 * 1000) } }];
+    const rows = await PulTopshiruvModel.findAll({ where, order: [['sana', 'DESC'], ['id', 'DESC']], limit });
+    const kut = rows.filter(r => r.holat === 'kutilmoqda');
+    ok(res, {
+      kutilmoqdaSoni: kut.length, kutilmoqdaSumma: r2(kut.reduce((a, r) => a + n(r.summa), 0)),
+      royxat: rows.map(r => this.saQabulShakli(r)),
+    });
+  };
+
+  // POST superAgent/qabul/:id/tasdiqla { izoh? } — to'liq summani qabul qildim
+  saQabulTasdiqla = async (req, res) => {
+    const sup = this.saSuperAgent(req);
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) throw new HttpException(400, "id noto'g'ri");
+    const x = await require('../../utils/agentPul.utils').saTopshiruvQabul(id, { superAgent: sup }, { izoh: req.body && req.body.izoh });
+    ok(res, this.saQabulShakli(x), `${Math.round(n(x.summa)).toString().replace(/\B(?=(\d{3})+(?!\d))/g, ' ')} so'm qabul qilindi — endi sizning zimmangizda`);
+  };
+
+  // POST superAgent/qabul/:id/rad { sabab } — sabab majburiy; pul agentda qoladi
+  saQabulRad = async (req, res) => {
+    const sup = this.saSuperAgent(req);
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) throw new HttpException(400, "id noto'g'ri");
+    const x = await require('../../utils/agentPul.utils').saTopshiruvRad(id, { superAgent: sup }, req.body && req.body.sabab);
+    ok(res, this.saQabulShakli(x), 'Rad etildi — pul agentda qoladi');
   };
 
   // POST savdoQaytarish/ { savdoId, mobilId, vaqt, tolov:'qarz'|'naqd', izoh, qatorlar:[{ tovarId, dona, yaroqli, sabab }] }
@@ -1259,6 +1333,8 @@ class MobileAvtolavkaController {
     const javob = (x, takror = false) => ({
       topshiruvId: String(x.id), holat: x.holat, summa: n(x.summa), usul: x.usul || 'naqd',
       kassaId: x.kassa_id ? String(x.kassa_id) : null, chekRasm: x.chek_rasm || null, ...(takror ? { takror: true } : {}),
+      // 2026-12-28: 'super_agent' — naqd super agentga (u tasdiqlaydi); 'firma' — kassaga
+      qabulTuri: x.qabul_turi || 'firma', superAgentNomi: x.super_agent_nomi || null,
     });
     const takrorTekshir = (x) => {
       if (Number(x.agent_id) !== Number(agent.id)) throw new HttpException(409, 'Bu mobilId boshqa amalga tegishli');
@@ -1285,7 +1361,9 @@ class MobileAvtolavkaController {
       throw e;
     }
     if (r.takror) return takrorTekshir(r.takror);
-    ok(res, javob(r.row), 'Topshiruv yuborildi — kassir tasdiqlashi kutilmoqda');
+    ok(res, javob(r.row), r.row.qabul_turi === 'super_agent'
+      ? `Topshiruv yuborildi — super agent ${r.row.super_agent_nomi || ''} tasdiqlashi kutilmoqda`.replace('  ', ' ')
+      : 'Topshiruv yuborildi — kassir tasdiqlashi kutilmoqda');
   };
 
   // 2026-12-16: POST agentXarajat/ { mobilId, kategoriya, summa, izoh, chekRasm?, vaqt } — agent o'z qo'lidagi naqddan xarajat.
