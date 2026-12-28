@@ -10,8 +10,13 @@
  * Qoidalar:
  *   - Mavjud mijoz telefon (oxirgi 9 raqam, telefon yoki telefon2) bo'yicha, bo'lmasa aynan shu nom bo'yicha topiladi.
  *     Topilsa YANGILANADI: fayldagi to'ldirilgan kataklar yoziladi, bo'sh katak bordagini o'chirmaydi.
- *   - Balans faqat YANGI mijozga yoziladi — mavjud mijozning balansi savdo va to'lovlardan yuradi.
+ *   - «Balans» ustuni faqat YANGI mijozga yoziladi — mavjud mijozning balansi savdo va to'lovlardan yuradi.
  *     Standart: manfiy son = mijoz qarzi (bizning `mijoz.balans` bilan bir xil ishora); sozlamada teskarisi ham bor.
+ *   - «Qarzdorlik» ustuni (musbat son = mijozning bizga qarzi, eski tizimdan) yangi va tizimda BOR mijozga ham
+ *     boshlang'ich qoldiq bo'lib yoziladi — kartadagi "Boshlang'ich qoldiq" va scripts/mijozlar-qarz.js bilan bir xil:
+ *     boshlangich_balans = −qarz, joriy balans faqat farqqa suriladi (savdo/to'lovlar joyida), boshlangich_izoh
+ *     "Eski tizimdan qarz …". Qayta yuklash qarzni ikki marta qo'shmaydi; bo'sh katak — tegilmaydi, 0 — import
+ *     yozgan qarz olib tashlanadi. Kartada qo'lda kiritilgan boshlang'ich qoldiq (izohi "Eski tizim…" emas) o'zgartirilmaydi.
  *   - Hudud (territoriya) va toifa nomi bo'yicha topiladi, bo'lmasa yaratiladi.
  *   - Mas'ul shaxs → agent: ilova bergan xarita bo'yicha (mavjud agent id | 'yangi' — agent yaratiladi | null — biriktirilmaydi).
  *   - Eski tizim tarixi (birinchi/oxirgi savdo, xaridlar soni, ko'chirilgan qarz) yangi mijoz izohiga yoziladi.
@@ -84,7 +89,9 @@ const MAYDONLAR = [
   { k: 'sinf',            nom: 'Sinf (A–D)',     kalitlar: ['sinf', 'class', 'класс'] },
   { k: 'lat',             nom: 'Kenglik (lat)',  kalitlar: ['lat', 'latitude', 'kenglik', 'широта'] },
   { k: 'lng',             nom: 'Uzunlik (lng)',  kalitlar: ['lng', 'lon', 'long', 'longitude', 'uzunlik', 'долгота'] },
-  { k: 'balans',          nom: 'Balans / qarz',  kalitlar: ['balans', 'qarz', 'qoldiq', 'saldo', 'баланс', 'долг', 'сальдо', 'balance'] },
+  { k: 'qarz',            nom: 'Qarzdorlik (musbat = qarz)',
+    kalitlar: ['qarzdorlik', 'qarzdorligi', 'qarz', 'qarzi', 'qarz summasi', 'долг', 'задолженность', 'дебиторская задолженность', 'debt'] },
+  { k: 'balans',          nom: 'Balans (faqat yangi mijozga)', kalitlar: ['balans', 'qoldiq', 'saldo', 'баланс', 'сальдо', 'balance'] },
   { k: 'kontakt',         nom: "Kontakt shaxs (izohga)", kalitlar: ['kontakt shaxs', 'контактное лицо', 'contact'] },
   { k: 'izoh',            nom: 'Izoh',           kalitlar: ['izoh', 'eslatma', 'комментарий', 'примечание', 'comment', 'note'] },
   { k: 'birinchi_savdo',  nom: 'Birinchi savdo (tarix)', kalitlar: ['birinchi savdo', 'birinchi xarid', 'первая продажа'] },
@@ -384,6 +391,12 @@ function qatorniTayyorla(r, xarita, sozlama) {
   const b = sonParse(ol('balans'));
   // Standart: manfiy = qarz (bizning balans bilan bir xil). 'musbat' — faylda qarz musbat yozilgan.
   m.balans = b === null ? null : (sozlama.balansIshora === 'musbat' ? -b : b);
+  // Qarzdorlik: musbat = mijoz bizga qarz (manfiy — oldindan to'lagan). Bo'sh katak — ma'lumot yo'q
+  m.qarz = sonParse(ol('qarz'));
+  if (m.qarz !== null) {
+    if (b !== null && Math.abs(-m.qarz - m.balans) > 0.5) ogoh.push('«Balans» ustuni olinmadi — «Qarzdorlik» yozildi');
+    m.balans = -m.qarz;
+  }
   m.izoh = toza(ol('izoh'));
   m.birinchi_savdo = sanaMatn(ol('birinchi_savdo'));
   m.oxirgi_savdo = sanaMatn(ol('oxirgi_savdo'));
@@ -393,6 +406,13 @@ function qatorniTayyorla(r, xarita, sozlama) {
   if (xarita.hudud !== null && xarita.hudud !== undefined && !m.hudud) ogoh.push('tuman ko\'rsatilmagan');
   return { m, ogoh };
 }
+
+/* Boshlang'ich qoldiq izohi: import yozgan (yoki scripts/mijozlar-qarz.js) — "Eski tizim…" bilan boshlanadi.
+   Boshqa izohli boshlang'ich qoldiq kartada qo'lda kiritilgan — importda o'zgartirilmaydi */
+const QARZ_BELGI = 'Eski tizimdan qarz';
+/* Server vaqti bo'yicha YYYY-MM-DD (toISOString UTC — tungi 00:00–05:00 da oldingi kun chiqardi) */
+const mahalliySana = d => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+const importYozgan = izoh => !izoh || /^eski tizim/i.test(String(izoh).trim());
 
 /* Mijoz izohidagi "Eski tizim ID: <id>" belgisi */
 const eskiIdOl = izoh => { const x = /Eski tizim ID: ([^\s·,;]+)/.exec(String(izoh || '')); return x ? x[1] : null; };
@@ -494,7 +514,7 @@ class MijozImportController {
 
   async #bajar(req, res, { qatorlar, xarita, agentXarita, sozlama, rejim, yangilash, saqla, bugun, sanaMatni, manba = {} }) {
     const [mavjud, hududlar, toifalar, agentlar] = await Promise.all([
-      MijozModel.findAll({ attributes: ['id', 'nomi', 'telefon', 'telefon2', 'manzil', 'mo_ljal', 'territoriya_id', 'kategoriya_id', 'agent_id', 'sinf', 'narx_turi', 'balans', 'kredit_limit', 'tolov_muddati_kun', 'inn', 'hisob_raqam', 'bank', 'mfo', 'yuridik_nomi', 'tashrif_kunlari', 'lat', 'lng', 'faol', 'izoh'], raw: true }),
+      MijozModel.findAll({ attributes: ['id', 'nomi', 'telefon', 'telefon2', 'manzil', 'mo_ljal', 'territoriya_id', 'kategoriya_id', 'agent_id', 'sinf', 'narx_turi', 'balans', 'kredit_limit', 'tolov_muddati_kun', 'inn', 'hisob_raqam', 'bank', 'mfo', 'yuridik_nomi', 'tashrif_kunlari', 'lat', 'lng', 'faol', 'izoh', 'boshlangich_balans', 'boshlangich_izoh'], raw: true }),
       TerritoriyaModel.findAll({ raw: true }),
       MijozKategoriyaModel.findAll({ raw: true }),
       AgentModel.findAll({ attributes: ['id', 'fullname'], raw: true }),
@@ -557,7 +577,8 @@ class MijozImportController {
     const moslangan = new Map();            // tizimdagi mijoz id → unga moslangan fayl qatori
     const boshqaAgentlar = new Map();       // tegilmagan mijozlar: agent nomi → soni
     const agentKochir = sozlama.agentKochir === true;
-    const xulosa = { jami: qatorlar.length, yangi: 0, yangilanadi: 0, ozgarishsiz: 0, xato: 0, qarzdorlar: 0, qarzJami: 0, ogohlantirish: 0 };
+    // qarzdorlar / qarzJami — boshlang'ich qarzi yoziladigan mijozlar (yangi + bor); qarzMavjud — shundan tizimda bor
+    const xulosa = { jami: qatorlar.length, yangi: 0, yangilanadi: 0, ozgarishsiz: 0, xato: 0, qarzdorlar: 0, qarzJami: 0, qarzMavjud: 0, ogohlantirish: 0 };
 
     qatorlar.forEach((r, i) => {
       const row = Array.isArray(r) ? r : [];
@@ -569,7 +590,7 @@ class MijozImportController {
       const hududId = hududTanla(m.hudud);
       const toifaId = toifaTanla(m.toifa);
       const qator = { n: n1, varaq, nomi: m.nomi, telefon: m.telefon, hudud: m.hudud || null, agent: agent.nom, masul: m.masul || null,
-        eski_id: m.eski_id || null, balans: m.balans, holat: 'yangi', sabab: null, ogoh, ozgarishlar: [] };
+        eski_id: m.eski_id || null, balans: m.balans, qarz: m.qarz, holat: 'yangi', sabab: null, ogoh, ozgarishlar: [] };
       if (!m.nomi) { qator.holat = 'xato'; qator.sabab = "Mijoz nomi bo'sh"; natija.push(qator); return; }
       // Faylning o'zida takror. Eski ID bor qatorlar ID bo'yicha farqlanadi: bir xil nom yoki telefon —
       // bir egasining ikki do'koni yoki "market" kabi umumiy nom, xato emas (ogohlantirish)
@@ -637,7 +658,18 @@ class MijozImportController {
         if (toifaId !== null && String(toifaId) !== String(bor.kategoriya_id ?? '')) oz.push({ maydon: 'kategoriya_id', eski: bor.kategoriya_id, yangi: toifaId });
         if (agent.id !== null && String(agent.id) !== String(bor.agent_id ?? '')) oz.push({ maydon: 'agent_id', eski: bor.agent_id, yangi: agent.id });
         if (xarita.holat !== null && xarita.holat !== undefined && m.faol !== !!bor.faol) oz.push({ maydon: 'faol', eski: !!bor.faol, yangi: m.faol });
-        if (m.balans !== null && Math.abs(m.balans - n(bor.balans)) > 0.5) qator.ogoh.push(`balans yangilanmaydi (tizimda ${Math.round(n(bor.balans)).toLocaleString('ru-RU')}, faylda ${Math.round(m.balans).toLocaleString('ru-RU')})`);
+        if (m.qarz !== null) {
+          // Qarzdorlik → boshlang'ich qoldiq (kartadagi kabi): farq bo'lsa yoziladi, qayta yuklashda takrorlanmaydi
+          const maqsad = +(-m.qarz).toFixed(2), eskiB = n(bor.boshlangich_balans);
+          if (Math.abs(maqsad - eskiB) > 0.5) {
+            if (!importYozgan(bor.boshlangich_izoh) && Math.abs(eskiB) > 0.5) {
+              qator.ogoh.push(`qarz yozilmadi — kartada boshlang'ich qoldiq qo'lda kiritilgan (${Math.round(eskiB).toLocaleString('ru-RU')}, «${toza(bor.boshlangich_izoh).slice(0, 40)}»)`);
+            } else {
+              oz.push({ maydon: 'boshlangich_balans', eski: eskiB, yangi: maqsad });
+              if (maqsad < -0.5) { xulosa.qarzdorlar++; xulosa.qarzJami += -maqsad; xulosa.qarzMavjud++; }
+            }
+          }
+        } else if (m.balans !== null && Math.abs(m.balans - n(bor.balans)) > 0.5) qator.ogoh.push(`balans yangilanmaydi (tizimda ${Math.round(n(bor.balans)).toLocaleString('ru-RU')}, faylda ${Math.round(m.balans).toLocaleString('ru-RU')})`);
         qator.ozgarishlar = oz;
         qator.holat = oz.length ? 'yangilanadi' : 'ozgarishsiz';
         qator.sabab = oz.length ? `${oz.length} ta maydon o'zgaradi` : 'Tizimdagisi bilan bir xil';
@@ -649,8 +681,8 @@ class MijozImportController {
           sinf: m.sinf, narx_turi: m.narx_turi || 'chakana',
           balans: m.balans !== null ? +m.balans.toFixed(2) : 0,
           boshlangich_balans: m.balans !== null ? +m.balans.toFixed(2) : 0,
-          boshlangich_sana: m.balans !== null && Math.abs(m.balans) > 0.5 ? bugun.toISOString().slice(0, 10) : null,
-          boshlangich_izoh: m.balans !== null && Math.abs(m.balans) > 0.5 ? 'Eski tizimdan import' : null,
+          boshlangich_sana: m.balans !== null && Math.abs(m.balans) > 0.5 ? mahalliySana(bugun) : null,
+          boshlangich_izoh: m.balans !== null && Math.abs(m.balans) > 0.5 ? (m.qarz !== null ? `${QARZ_BELGI} (import ${sanaMatni})` : 'Eski tizimdan import') : null,
           kredit_limit: m.kredit_limit !== null ? m.kredit_limit : 0,
           tolov_muddati_kun: m.tolov_muddati_kun || 30,
           inn: m.inn || null, hisob_raqam: m.hisob_raqam || null, bank: m.bank || null, mfo: m.mfo || null,
@@ -698,10 +730,28 @@ class MijozImportController {
           q.id = r.id;
         } else if (q.holat === 'yangilanadi') {
           const u = {};
+          let qarzO = null;
           for (const o of q.ozgarishlar) {
+            if (o.maydon === 'boshlangich_balans') { qarzO = o; continue; }
             u[o.maydon] = o.maydon === 'territoriya_id' ? haqiqiy(o.yangi, hId) : o.maydon === 'kategoriya_id' ? haqiqiy(o.yangi, tId) : o.maydon === 'agent_id' ? haqiqiy(o.yangi, aId) : o.yangi;
           }
-          await MijozModel.update(u, { where: { id: q.mavjudId }, transaction: t });
+          if (qarzO) {
+            // Mijoz qatori qulflanib qayta o'qiladi — farq shu nusxadan (kartadagi PATCH bilan bir xil):
+            // joriy balans faqat boshlang'ich qoldiq farqiga suriladi, savdo va to'lovlar o'z joyida qoladi
+            const cur = await MijozModel.findByPk(q.mavjudId, { attributes: ['id', 'boshlangich_balans', 'boshlangich_izoh'], transaction: t, lock: t.LOCK.UPDATE });
+            const eskiB = n(cur?.boshlangich_balans), maqsad = n(qarzO.yangi);
+            const farq = +(maqsad - eskiB).toFixed(2);
+            if (cur && Math.abs(farq) > 0.005 && (importYozgan(cur.boshlangich_izoh) || Math.abs(eskiB) <= 0.5)) {
+              const bor0 = Math.abs(maqsad) > 0.5;
+              Object.assign(u, {
+                boshlangich_balans: maqsad,
+                boshlangich_sana: bor0 ? mahalliySana(bugun) : null,
+                boshlangich_izoh: bor0 ? `${QARZ_BELGI} (import ${sanaMatni})` : null,
+              });
+              await MijozModel.increment('balans', { by: farq, where: { id: q.mavjudId }, transaction: t });
+            }
+          }
+          if (Object.keys(u).length) await MijozModel.update(u, { where: { id: q.mavjudId }, transaction: t });
           q.id = q.mavjudId;
         }
       }
@@ -720,12 +770,12 @@ class MijozImportController {
       ['Mijoz nomi', 28], ['Telefon', 16], ["Qo'shimcha telefon", 16], ["Mas'ul shaxs", 22], ['Hudud (tuman)', 20], ['Toifa', 16],
       ['Holati', 10], ['Mijoz turi', 12], ['Manzil', 34], ["Mo'ljal", 20], ['Yuridik nomi', 22], ['STIR', 12], ['Bank', 18], ['Hisob raqami', 22], ['MFO', 8],
       ['Narx turi', 10], ['Kredit limiti', 14], ["To'lov muddati (kun)", 12], ['Tashrif kunlari', 16], ['Sinf', 6], ['Kenglik (lat)', 12], ['Uzunlik (lng)', 12],
-      ['Balans', 14], ['Izoh', 30],
+      ['Qarzdorlik', 14], ['Izoh', 30],
     ];
     ws.columns = ust.map(([header, width]) => ({ header, width }));
     ws.getRow(1).font = { bold: true };
     ws.getRow(1).fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFE0E7FF' } };
-    ws.addRow(["Anvar do'koni", '+998901234567', '', 'Johongir Saydullayev', 'Dangara tumani', '', 'Faol', 'Jismoniy', "Farg'ona sh., 41-uy", 'Maktab oldi', '', '', '', '', '', 'chakana', 5000000, 30, 'Du, Ch, Ju', 'B', 40.3842, 71.7843, -1250000, 'Balans manfiy = mijoz qarzi']);
+    ws.addRow(["Anvar do'koni", '+998901234567', '', 'Johongir Saydullayev', 'Dangara tumani', '', 'Faol', 'Jismoniy', "Farg'ona sh., 41-uy", 'Maktab oldi', '', '', '', '', '', 'chakana', 5000000, 30, 'Du, Ch, Ju', 'B', 40.3842, 71.7843, 1250000, 'Qarzdorlik — mijozning bizga qarzi']);
     ws.addRow(['Baraka baza MChJ', '+998912345678', '+998712345678', 'Johongir Saydullayev', "Qo'qon shahar", '', 'Faol', 'Yuridik', "Qo'qon sh., Turkiston ko'chasi 5", '', 'BARAKA BAZA MChJ', '305123456', 'Kapitalbank', '20208000123456789001', '01088', 'optom', 20000000, 14, 'Se, Pa', 'A', '', '', 0, '']);
     res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
     res.setHeader('Content-Disposition', 'attachment; filename="mijozlar-shablon.xlsx"');
