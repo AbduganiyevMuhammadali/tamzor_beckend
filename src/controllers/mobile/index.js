@@ -104,6 +104,7 @@ module.exports = {
   getAgentDocHistory: history.getAgentDocHistory,
   getClientDocHistory: history.getClientDocHistory,
   mijozCheklar: history.mijozCheklar,
+  kunlikSavdo: history.kunlikSavdo,
 
   // 13. Reports
   getSellsReport: hisobot.getSellsReport,

@@ -32,5 +32,17 @@ class AgentXarajatController {
     await AX.rad(id, req.currentUser, req.body && req.body.sabab);
     res.send(await bitta(id));
   };
+  // 2026-12-28: PATCH /xarajatlar/agent/:id { summa?, kategoriya?, izoh?, sabab } — faqat tasdiqlangan
+  tahrirla = async (req, res) => {
+    const id = idOl(req.params.id);
+    await AX.tahrirla(id, req.currentUser, req.body || {});
+    res.send(await bitta(id));
+  };
+  // 2026-12-28: DELETE /xarajatlar/agent/:id { sabab } — tasdiqlanganni bekor qilish, summa agentga qaytadi
+  bekor = async (req, res) => {
+    const id = idOl(req.params.id);
+    await AX.bekorQil(id, req.currentUser, (req.body && req.body.sabab) || (req.query && req.query.sabab));
+    res.send(await bitta(id));
+  };
 }
 module.exports = new AgentXarajatController();

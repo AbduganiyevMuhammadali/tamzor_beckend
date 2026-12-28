@@ -184,6 +184,80 @@ async function mijozCheklar(req, res) {
   });
 }
 
+/**
+ * 2026-12-28: kunlikSavdo/?sana=YYYY-MM-DD — agentning SHU KUNDAGI sotuvlari (berilmasa — bugun).
+ * Ro'yxatda: kimga (mijoz), qachon (vaqt), qancha (jami) — ustiga bosilganda to'liq ma'lumot
+ * (tovar qatorlari, to'langan, qarzga, to'lov sanasi, holat) shu javobning o'zida.
+ * Kun — sotuv vaqti (avtolavka: yetkazilgan_sana = sotuv vaqti, zakaz: yaratilgan vaqt).
+ * Bekor qilinganlar kirmaydi. Super agent kuzatuvida — kuzatilayotgan agentniki ('cheklar' ruxsati).
+ */
+async function kunlikSavdo(req, res) {
+  if (!requireRole(req, res, 'agent')) return;
+  require('../../utils/superKuzatuv.utils').tekshir(req, 'cheklar');
+  const { kunKey } = require('../../utils/tahlil.utils');
+  const sanaRaw = req.query.sana === undefined || req.query.sana === null || req.query.sana === '' ? kunKey(new Date()) : String(req.query.sana);
+  if (!/^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/.test(sanaRaw)) throw new HttpException(400, "sana YYYY-MM-DD ko'rinishida bo'lsin");
+  const [y, m, d] = sanaRaw.split('-').map(Number);
+  const dan = new Date(y, m - 1, d), gacha = new Date(y, m - 1, d + 1);
+  const agent = req.currentAgent;
+  const { Op } = require('sequelize');
+
+  const arizalar = await ArizaModel.findAll({
+    where: {
+      agent_id: agent.id, turi: SOTUV, holat: { [Op.ne]: 'bekor' },
+      [Op.or]: [
+        { yetkazilgan_sana: { [Op.gte]: dan, [Op.lt]: gacha } },
+        { yetkazilgan_sana: null, createdAt: { [Op.gte]: dan, [Op.lt]: gacha } },
+      ],
+    },
+    include: [{ model: ArizaQatorModel, as: 'qatorlar' }, { model: MijozModel, as: 'mijoz', attributes: ['id', 'nomi', 'telefon', 'manzil'] }],
+    order: [['id', 'DESC']],
+  });
+  const plastik = arizalar.length ? await sequelize.query(
+    `SELECT ariza_id, holat, rad_sababi FROM plastik_tolov WHERE ariza_id IN (:ids)`,
+    { replacements: { ids: arizalar.map(a => a.id) }, type: sequelize.QueryTypes.SELECT }) : [];
+  const plastikBy = new Map(plastik.map(p => [Number(p.ariza_id), p]));
+
+  const data = arizalar.map(a => {
+    const jami = n(a.jami_summa), tol = n(a.tolangan_summa);
+    const naqdTur = NAQD.includes(String(a.tolov_turi || '').toLowerCase());
+    const p = plastikBy.get(a.id);
+    // Plastik: tasdiqlanguncha tolangan_summa 0 (to'liq qarz) — holati tolovHolat'da
+    const tolangan = tol > 0 ? Math.min(jami, tol) : (naqdTur ? jami : 0);
+    const usul = a.tolov_turi === 'plastik' ? 'plastik' : 'naqd';
+    return {
+      id: String(a.id), raqam: a.raqam || String(a.id),
+      vaqt: a.yetkazilgan_sana || a.createdAt,
+      mijoz: { klientId: a.mijoz_id ? String(a.mijoz_id) : '', nomi: (a.mijoz && a.mijoz.nomi) || a.mijoz_nomi || '', tel: (a.mijoz && a.mijoz.telefon) || '', manzil: (a.mijoz && a.mijoz.manzil) || '' },
+      jami, chegirma: n(a.chegirma_summa),
+      tolovUsuli: usul,
+      tolangan: Math.round(tolangan * 100) / 100,
+      qarzga: Math.round(Math.max(0, jami - tolangan) * 100) / 100,
+      tolovTuri: tolangan >= jami - 0.5 ? 'naqd' : tolangan > 0 ? 'qisman' : 'qarz',
+      tolovSana: a.tolov_sana || null,
+      tolovHolat: p ? p.holat : null, ...(p && p.rad_sababi ? { sabab: p.rad_sababi } : {}),
+      holat: a.holat, holatNomi: HOLAT_NOM[a.holat] || a.holat,
+      oflayn: !!a.oflayn, izoh: a.izoh || '',
+      qatorlar: (a.qatorlar || []).map(x => ({
+        tovarId: String(x.tovar_id || ''), tovar: x.tovar_nomi || '',
+        dona: n(x.jami_dona), narx: n(x.narx), summa: n(x.summa),
+      })),
+    };
+  });
+  const r2 = v => Math.round(v * 100) / 100;
+  ok(res, {
+    sana: sanaRaw,
+    jami: {
+      soni: data.length,
+      summa: r2(data.reduce((s2, x) => s2 + x.jami, 0)),
+      tolangan: r2(data.reduce((s2, x) => s2 + x.tolangan, 0)),
+      qarzga: r2(data.reduce((s2, x) => s2 + x.qarzga, 0)),
+    },
+    data,
+  });
+}
+
 const controller = new MobileHistoryController();
 controller.mijozCheklar = mijozCheklar;
+controller.kunlikSavdo = kunlikSavdo;
 module.exports = controller;

@@ -100,6 +100,7 @@ router.get('/getBronFiltr', mobileAuth(), h(c.getBronFiltr));
 router.get('/getAgentDocHistory',  mobileAuth(), h(c.getAgentDocHistory));
 router.get('/getClientDocHistory', mobileAuth(), h(c.getClientDocHistory));
 router.get('/mijozCheklar',        mobileAuth(), h(c.mijozCheklar));   // 20.1 mijoz chek tarixi
+router.get('/kunlikSavdo',         mobileAuth(), h(c.kunlikSavdo));    // 2026-12-28: kun bo'yicha sotuvlar ro'yxati
 
 /* ── 13. Reports ───────────────────────────────────────────────────────── */
 router.get('/getSellsReport',      mobileAuth(), h(c.getSellsReport));

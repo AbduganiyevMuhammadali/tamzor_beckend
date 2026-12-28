@@ -20,7 +20,7 @@ const P = require('./agentPul.utils');
 
 const n = (v) => parseFloat(v) || 0;
 const r2 = (v) => Math.round(v * 100) / 100;
-const HOLAT_NOMI = { kutilmoqda: 'kutilmoqda', tasdiqlangan: 'tasdiqlangan', rad_etildi: 'rad etilgan' };
+const HOLAT_NOMI = { kutilmoqda: 'kutilmoqda', tasdiqlangan: 'tasdiqlangan', rad_etildi: 'rad etilgan', bekor_qilindi: 'bekor qilingan' };
 
 /** Agent tanlay oladigan toifalar (faol xarajat turlari) */
 async function turlar() {
@@ -35,6 +35,10 @@ function shakl(x, turMap = null) {
     summa: n(x.summa), izoh: x.izoh, chek_rasm: x.chek_rasm || null, sana: x.sana, holat: x.holat,
     tasdiqlagan_nomi: x.tasdiqlagan_nomi || null, tasdiq_vaqt: x.tasdiq_vaqt || null, tasdiq_izoh: x.tasdiq_izoh || null,
     rad_sababi: x.rad_sababi || null, kassa_yozuv_id: x.kassa_yozuv_id || null, createdAt: x.createdAt,
+    // 2026-12-28: bekor qilish / tahrir
+    bekor_sababi: x.bekor_sababi || null, bekor_qilgan_nomi: x.bekor_qilgan_nomi || null, bekor_vaqt: x.bekor_vaqt || null,
+    tahrir_soni: Number(x.tahrir_soni) || 0,
+    amallar: { tahrir: x.holat === 'tasdiqlangan', bekor: x.holat === 'tasdiqlangan' },
   };
 }
 
@@ -117,10 +121,87 @@ async function rad(id, user, sababRaw) {
   });
 }
 
+/* 2026-12-28: TASDIQLANGAN xarajatni tahrirlash (web, moliya 'approve').
+   { summa?, kategoriya?, izoh?, sabab } — sabab majburiy (3..500). Kassa jurnalidagi chiqim yozuvi ham
+   o'zgaradi: summa kamaysa farq agent qo'lidagi naqdga qaytadi; oshsa — agent qo'lida farq qadar naqd bo'lishi shart. */
+async function tahrirla(id, user, body = {}) {
+  const sabab = P.sababOl(body.sabab);
+  return sequelize.transaction(async (t) => {
+    const bosh = await AgentXarajatModel.findByPk(id, { transaction: t });
+    if (!bosh) throw new HttpException(404, 'Xarajat topilmadi');
+    await qulflabOl(AgentModel, bosh.agent_id, t, { paranoid: false });   // QULF TARTIBI: agent → xarajat
+    const x = await qulflabOl(AgentXarajatModel, id, t);
+    if (x.holat !== 'tasdiqlangan') throw new HttpException(400, `Faqat tasdiqlangan xarajat tahrirlanadi (hozir: ${HOLAT_NOMI[x.holat]})`);
+    const u = {};
+    if (body.summa !== undefined && body.summa !== null && body.summa !== '') {
+      const sum = r2(n(body.summa));
+      if (!(sum > 0)) throw new HttpException(400, "Summa 0 dan katta bo'lishi kerak");
+      u.summa = sum;
+    }
+    if (body.kategoriya !== undefined && body.kategoriya !== null && body.kategoriya !== '') {
+      const kod = String(body.kategoriya).trim();
+      const tur = (await xarajatTurlari()).get(kod);
+      if (!tur || tur.alias) throw new HttpException(400, 'Xarajat turini tanlang');
+      u.kategoriya = kod;
+    }
+    if (body.izoh !== undefined && body.izoh !== null) {
+      const iz = String(body.izoh).trim();
+      if (iz.length < 3) throw new HttpException(400, 'Izoh kamida 3 ta belgi');
+      if (iz.length > 500) throw new HttpException(400, 'Izoh 500 belgidan oshmasin');
+      u.izoh = iz;
+    }
+    const ozgardi = (u.summa !== undefined && Math.abs(u.summa - n(x.summa)) > 0.005)
+      || (u.kategoriya !== undefined && u.kategoriya !== x.kategoriya) || (u.izoh !== undefined && u.izoh !== x.izoh);
+    if (!ozgardi) throw new HttpException(400, "O'zgarish yo'q");
+    const farq = u.summa !== undefined ? r2(u.summa - n(x.summa)) : 0;
+    if (farq > 0.005) {
+      const m = await P.majburiyat(x.agent_id, t);
+      if (farq > m.qolda + 0.005) throw new HttpException(400, `Agent qo'lidagi naqd (${m.qolda}) summa farqidan (${farq}) kam — summani bunchalik oshirib bo'lmaydi`);
+    }
+    const eski = shakl(x);
+    if (x.kassa_yozuv_id) {
+      const rec = await qulflabOl(KassaModel, x.kassa_yozuv_id, t);
+      if (rec) {
+        const ku = {};
+        if (u.summa !== undefined) ku.summa = u.summa;
+        if (u.kategoriya !== undefined) ku.kategoriya = u.kategoriya;
+        if (u.izoh !== undefined) ku.izoh = `${x.agent_nomi ? `${x.agent_nomi}: ` : ''}${u.izoh}`.slice(0, 255);
+        await rec.update(ku, { transaction: t });
+      }
+    }
+    await x.update({ ...u, tahrir_soni: (Number(x.tahrir_soni) || 0) + 1 }, { transaction: t });
+    await P.auditYoz({ obyekt: 'agent_xarajat', obyekt_id: x.id, amal: 'tahrirlandi', eski, yangi: shakl(x), sabab, user }, t);
+    return x;
+  });
+}
+
+/* 2026-12-28: TASDIQLANGAN xarajatni bekor qilish (o'chirish) — web, moliya 'approve'. sabab majburiy.
+   Kassa jurnalidagi chiqim yozuvi o'chiriladi → summa agent qo'lidagi naqdga qaytadi. Xarajat qatori
+   'bekor_qilindi' bo'lib qoladi (tarix va audit saqlanadi), Moliya → Xarajatlar ro'yxatidan chiqadi. */
+async function bekorQil(id, user, sababRaw) {
+  const sabab = P.sababOl(sababRaw);
+  return sequelize.transaction(async (t) => {
+    const bosh = await AgentXarajatModel.findByPk(id, { transaction: t });
+    if (!bosh) throw new HttpException(404, 'Xarajat topilmadi');
+    await qulflabOl(AgentModel, bosh.agent_id, t, { paranoid: false });
+    const x = await qulflabOl(AgentXarajatModel, id, t);
+    if (x.holat !== 'tasdiqlangan') throw new HttpException(400, `Faqat tasdiqlangan xarajat bekor qilinadi (hozir: ${HOLAT_NOMI[x.holat]})`);
+    const eski = shakl(x);
+    if (x.kassa_yozuv_id) {
+      const rec = await qulflabOl(KassaModel, x.kassa_yozuv_id, t);
+      if (rec) await rec.destroy({ transaction: t });
+    }
+    await x.update({ holat: 'bekor_qilindi', bekor_sababi: sabab, bekor_qilgan_id: user ? user.id : null,
+      bekor_qilgan_nomi: P.userNomi(user), bekor_vaqt: new Date(), kassa_yozuv_id: null }, { transaction: t });
+    await P.auditYoz({ obyekt: 'agent_xarajat', obyekt_id: x.id, amal: 'bekor_qilindi', eski, yangi: shakl(x), sabab, user }, t);
+    return x;
+  });
+}
+
 /** Web ro'yxat: ?holat&agent_id&kategoriya&dan&gacha (YYYY-MM-DD)&page (50 tadan) */
 async function royxat(q = {}) {
   const where = [], R = {};
-  if (['kutilmoqda', 'tasdiqlangan', 'rad_etildi'].includes(q.holat)) { where.push('x.holat = :holat'); R.holat = q.holat; }
+  if (['kutilmoqda', 'tasdiqlangan', 'rad_etildi', 'bekor_qilindi'].includes(q.holat)) { where.push('x.holat = :holat'); R.holat = q.holat; }
   if (q.agent_id) { where.push('x.agent_id = :agent'); R.agent = Number(q.agent_id) || 0; }
   if (q.kategoriya) { where.push('x.kategoriya = :kat'); R.kat = String(q.kategoriya); }
   const sana = (v) => (/^\d{4}-\d{2}-\d{2}$/.test(String(v || '')) ? String(v) : null);
@@ -143,7 +224,7 @@ async function royxat(q = {}) {
     rows: rows.map(r => ({ ...shakl(r, tMap), agent_nomi: r.agent_hozirgi || r.agent_nomi, territoriya: r.territoriya || null,
       agent_qolda: maj.get(Number(r.agent_id)) ? maj.get(Number(r.agent_id)).qolda : 0 })),
     jami: { soni: Number(jami.soni) || 0, summa: r2(n(jami.summa)) },
-    holatlar: Object.fromEntries(['kutilmoqda', 'tasdiqlangan', 'rad_etildi'].map(h => {
+    holatlar: Object.fromEntries(['kutilmoqda', 'tasdiqlangan', 'rad_etildi', 'bekor_qilindi'].map(h => {
       const x = holatlar.find(y => y.holat === h);
       return [h, { soni: x ? Number(x.soni) : 0, summa: x ? r2(n(x.summa)) : 0 }];
     })),
@@ -161,4 +242,4 @@ async function agentRoyxat(agentId, limit = 50) {
   return rows.map(x => shakl(x, tMap));
 }
 
-module.exports = { turlar, yarat, tasdiqla, rad, royxat, agentRoyxat, shakl, mavjudOl };
+module.exports = { turlar, yarat, tasdiqla, rad, tahrirla, bekorQil, royxat, agentRoyxat, shakl, mavjudOl };

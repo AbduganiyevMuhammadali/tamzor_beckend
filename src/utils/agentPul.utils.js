@@ -217,7 +217,7 @@ async function agentPulTarix(agentId, { dan = null, gacha = null, limit = 500 } 
     // 2026-12-16: agent xarajati (kutilmoqda / tasdiqlangan / rad_etildi)
     ...xar.map(x => ({
       id: `x${x.id}`, sana: x.sana, tur: 'xarajat', summa: n(x.summa), klient: null, kassa: null, holat: x.holat,
-      sabab: x.rad_sababi || null, kategoriya: x.kategoriya, izoh: x.izoh || null, chek_rasm: x.chek_rasm || null,
+      sabab: x.rad_sababi || x.bekor_sababi || null, kategoriya: x.kategoriya, izoh: x.izoh || null, chek_rasm: x.chek_rasm || null,
     })),
   ];
   rows.sort((a, b) => new Date(b.sana) - new Date(a.sana) || String(b.id).localeCompare(String(a.id)));

@@ -1291,7 +1291,7 @@ class MobileAvtolavkaController {
             vaqt: b.vaqt, lat: b.lat, long: b.long ?? b.lng,
             komment: `Almashtirish: ${q.ariza.raqam || q.ariza.id} chekidan (qaytgan tovar admin tasdig'ida)`,
           },
-          agent, turi: 'sotish', tx: t,
+          agent, turi: 'sotish', tx: t, qarzBlokSiz: true,   // 2026-12-28: almashtirish qarzdor mijozga ham ochiq
         });
         const yil = new Date().getFullYear();
         const { keyingiTartib, maksRaqam } = require('../../utils/qulf.utils');

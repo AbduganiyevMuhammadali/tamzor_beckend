@@ -25,6 +25,8 @@ router.get('/agent',                auth(), ruxsat('moliya', 'view'), ahf(ax.roy
 router.get('/agent/:id',            auth(), ruxsat('moliya', 'view'), ahf(ax.bitta));
 router.post('/agent/:id/tasdiqla',  auth(), ruxsat('moliya', 'approve'), ahf(ax.tasdiqla));
 router.post('/agent/:id/rad',       auth(), ruxsat('moliya', 'approve'), ahf(ax.rad));
+router.patch('/agent/:id',          auth(), ruxsat('moliya', 'approve'), ahf(ax.tahrirla));   // 2026-12-28
+router.delete('/agent/:id',         auth(), ruxsat('moliya', 'approve'), ahf(ax.bekor));      // 2026-12-28
 router.get('/',              auth(), ahf(c.royxat));
 router.post('/',             auth(), uploadKassa.rasm.single('rasm'), ahf(c.create));
 router.patch('/:id',         auth(), uploadKassa.rasm.single('rasm'), ahf(c.update));

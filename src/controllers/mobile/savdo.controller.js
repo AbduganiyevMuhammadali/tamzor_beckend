@@ -15,7 +15,9 @@ const { turkumToldir } = require('../../utils/turkum.utils');
 const { reytingYoz } = require('../../utils/reyting.utils');
 const { TashrifModel } = require('../../models/marshrut.model');
 const { masofaMetr, koordinata, SOTUV_RADIUS_M, sotuvJoyTekshir } = require('../../utils/geo.utils');
-const { kunKey } = require('../../utils/tahlil.utils');   // lokal (server/biznes) kun — UTC emas
+const { kunKey } = require('../../utils/tahlil.utils');
+/** 2026-12-28: agent qarzga sotuvida to'lov sanasi — ko'pi bilan shuncha kun */
+const QARZ_MAX_KUN = 5;   // lokal (server/biznes) kun — UTC emas
 const { PlastikTolovModel } = require('../../models/kassalar.model');
 const { kassaTekshir, auditYoz, chekRasmOl, tolovQarzTekshir } = require('../../utils/agentPul.utils');
 const AgentModel = require('../../models/agent.model');
@@ -133,7 +135,7 @@ function jamiHisobla(qatorlar, chegirmaRaw, agent) {
 // "yetkazildi", naqd to'g'ridan-to'g'ri kassaga (manba_tur='sklad', user_id = web foydalanuvchi —
 // inkassatsiya uni agent puli deb sanamaydi), qarz mijoz balansiga. Agent bonusi yo'q.
 // tx — tashqi tranzaksiya (savdoAlmashtirish), telegramsiz — xarid xabari chaqiruvchida (2026-11-28)
-async function createAriza({ body, agent, turi, manba = 'mobil', webUser = null, webUserId = null, keyin = null, tx = null, telegramsiz = false }) {
+async function createAriza({ body, agent, turi, manba = 'mobil', webUser = null, webUserId = null, keyin = null, tx = null, telegramsiz = false, qarzBlokSiz = false }) {
   const sklad = !agent;
   // 2026-11-29: diller sotuvi bu yo'ldan o'tmaydi (Diller.mobilSotuv); diller mijoziga kompaniya sotuvi yo'q
   if (agent && agent.diller) throw new HttpException(400, `${agent.fullname} — diller: uning sotuvi faqat mobil ilovadan (kompaniya nomidan sotuv qilinmaydi)`);
@@ -195,6 +197,22 @@ async function createAriza({ body, agent, turi, manba = 'mobil', webUser = null,
     const s = sanaNormalla(body.tolovSana);
     if (s && s >= kunKey(vaqt)) tolovSana = s;
   }
+  /* 2026-12-28: AGENT qarzga sotuvida to'lov sanasi sotuv kunidan ko'pi bilan QARZ_MAX_KUN (5) kun.
+     Onlayn — undan keyingi sana rad etiladi (400); oflayn (tovar allaqachon berilgan) — 5 kunga qisqartiriladi.
+     Sana berilmasa — sotuv kuni + min(mijoz muddati, 5). Diller sotuvi bunga kirmaydi. */
+  if (turi === 'sotish' && qarzQism > 0.005 && agent && !agent.diller) {
+    const chegara = new Date(vaqt); chegara.setDate(chegara.getDate() + QARZ_MAX_KUN);
+    const chegaraKun = kunKey(chegara);
+    if (tolovSana && tolovSana > chegaraKun) {
+      if (!oflayn) throw new HttpException(400, `Qarzni to'lash sanasi ko'pi bilan ${QARZ_MAX_KUN} kun keyin bo'lishi mumkin (${chegaraKun.split('-').reverse().join('.')} gacha)`);
+      tolovSana = chegaraKun;
+    }
+    if (!tolovSana) {
+      const muddat = Math.min(parseInt(mijozOldin.tolov_muddati_kun, 10) || QARZ_MAX_KUN, QARZ_MAX_KUN);
+      const d = new Date(vaqt); d.setDate(d.getDate() + muddat);
+      tolovSana = kunKey(d);
+    }
+  }
 
   // Kredit limit / muddati o'tgan qarz tekshiruvi — faqat sotishda va faqat qarzga
   // ketadigan qism uchun (naqd sotuv qarz hosil qilmaydi; web bilan bir xil).
@@ -241,6 +259,14 @@ async function createAriza({ body, agent, turi, manba = 'mobil', webUser = null,
     // kredit limiti eskirgan balans bilan tekshirilmaydi.
     const mijoz = await qulflabOl(MijozModel, body.klientId, t);
     if (!mijoz) throw new HttpException(404, 'Mijoz topilmadi');
+    /* 2026-12-28: AGENT qarzi bor mijozga sota olmaydi (ilovadagi qarzBlok bilan bir xil; eski ilova
+       versiyalari ham shu yerda to'xtaydi). Oflayn sotuv (tovar allaqachon berilgan) rad etilmaydi —
+       ilova o'sha paytdagi qarz bilan tekshirgan. Diller, web sotuvlari va almashtirishning yangi sotuvi
+       (qarzBlokSiz — almashtirish qarzdor mijozga ham ochiq) bunga kirmaydi. */
+    // Faqat avtotestlar uchun (backend-testlar/j-run.sh): QARZ_BLOK_TEKSHIR=0 — o'chiq. Prod/demo .env da qo'yilmaydi.
+    if (turi === 'sotish' && agent && !agent.diller && manba === 'mobil' && !oflayn && !qarzBlokSiz && process.env.QARZ_BLOK_TEKSHIR !== '0' && (parseFloat(mijoz.balans) || 0) < -0.5) {
+      throw new HttpException(400, `"${mijoz.nomi}" da qarz bor (${Math.round(-parseFloat(mijoz.balans)).toLocaleString('ru-RU')} so'm) — avval qarzni yoping, keyin sotish mumkin`);
+    }
     if (kreditTekshirilsin) {
       const kredit = await kreditTekshir(mijoz, qarzQism, t);
       if (kredit.bloklangan) {
