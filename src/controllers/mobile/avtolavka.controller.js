@@ -41,7 +41,7 @@ const { mobilBuyumlar } = require('../../utils/buyum.utils');
 const { agentPlastikKassalar, majburiyat, majburiyatlar, agentPulTarix, topshiruvYarat, kassaTekshir, chekRasmOl, naqdYonalishi } = require('../../utils/agentPul.utils');
 const {
   INCLUDE, EPS, bugun, sanaMi, n, lokalKun,
-  raqamYarat, narxMap, omborQoldiq, yuklashQoldigi, qatorlarniTayyorla, kunHisobla, kunniQaytaOch, tavsiyaHisobla,
+  raqamYarat, narxMap, agentSotuvNarxi, omborQoldiq, yuklashQoldigi, qatorlarniTayyorla, kunHisobla, kunniQaytaOch, tavsiyaHisobla,
 } = require('../../utils/avtolavka.utils');
 
 const HOLAT_NOMI = {
@@ -134,7 +134,9 @@ async function mashinaTovarlari(agent) {
   // Diller: narx — o'z narx ro'yxatidan (bo'lmasa 0), kompaniya narxi emas
   const dNarx = agent.diller ? await Diller.narxlarOl(agent.id) : null;
   const [narx, tovarlar] = await Promise.all([
-    dNarx ? Object.fromEntries(ids.map(id => [id, { chakana_narx: dNarx[String(id)] || 0 }])) : narxMap(ids),
+    // 2026-12-29: agent — o'z sotuv narxi (yuk shu narxda berilgan)
+    dNarx ? Object.fromEntries(ids.map(id => [id, { chakana_narx: dNarx[String(id)] || 0 }]))
+      : agentSotuvNarxi(agent, ids).then(m => Object.fromEntries(ids.map(id => [id, { chakana_narx: m[id] || 0 }]))),
     ids.length ? TovarModel.findAll({ where: { id: { [Op.in]: ids } }, attributes: ['id', 'blokdagi_soni', 'turkum', 'olchov_birligi', 'ogirlik'], raw: true }) : [],
   ]);
   // Turkum — tovar kartasidan (Sozlamalar → Turkumlar); register yozuvidagi eski nom faqat zaxira
@@ -236,7 +238,7 @@ async function omborTovarlari(agent, where = { faol: true, turi: 'tovar' }) {   
     where, attributes: ['id', 'nomi', 'turkum', 'blokdagi_soni', 'olchov_birligi', 'ogirlik'], order: [['nomi', 'ASC']], raw: true,
   });
   const [asosiy, mashina, narx] = await Promise.all([
-    yuklashQoldigi(), omborQoldiq(agentOmbori(agent.fullname)), narxMap(tovarlar.map(t => t.id)),
+    yuklashQoldigi(), omborQoldiq(agentOmbori(agent.fullname)), agentSotuvNarxi(agent, tovarlar.map(t => t.id)),
   ]);
   return tovarlar
     .map(t => ({
@@ -244,7 +246,7 @@ async function omborTovarlari(agent, where = { faol: true, turi: 'tovar' }) {   
       blokdagiSoni: Math.max(1, +t.blokdagi_soni || 1),
       omborda: +(asosiy[t.id]?.qoldiq || 0).toFixed(3),
       mashinada: +(mashina[t.id]?.qoldiq || 0).toFixed(3),
-      narx: narx[t.id]?.chakana_narx || 0,
+      narx: narx[t.id] || 0,   // agentning o'z sotuv narxi
     }))
     .filter(t => t.omborda > EPS);
 }
@@ -782,7 +784,7 @@ class MobileAvtolavkaController {
     if (kun.bosqich === 3) return fail(res, "Bugungi kun yopilgan — yangi yuklash so'rab bo'lmaydi");
     if (kun.kun_yopish) return fail(res, "Siz kunni yopgansiz. Yana yuklash kerak bo'lsa, avval kunni qayta oching");
 
-    const tayyor = await qatorlarniTayyorla(qatorlar);
+    const tayyor = await qatorlarniTayyorla(qatorlar, agent);   // narx — agentning o'z sotuv narxi
     const asosiy = await yuklashQoldigi();   // distributsiya zakazlariga band qilingani ayirilgan
     const yetmaydi = tayyor
       .filter(q => q.dona > (asosiy[q.tovar_id]?.qoldiq || 0) + EPS)

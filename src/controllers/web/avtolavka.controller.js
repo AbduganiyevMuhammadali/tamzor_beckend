@@ -35,7 +35,7 @@ const { qulflabOl, tovarlarniQulfla } = require('../../utils/qulf.utils');
 const { tzOffset } = require('../../utils/tahlil.utils');
 const {
   BRAK_OMBOR, INCLUDE, EPS, bugun, sanaMi, n, lokalKun,
-  raqamYarat, avtolavkaAgent, narxMap, omborQoldiq, yuklashQoldigi, regYozuv, qatorlarniTayyorla,
+  raqamYarat, avtolavkaAgent, narxMap, agentSotuvNarxi, omborQoldiq, yuklashQoldigi, regYozuv, qatorlarniTayyorla,
   yuklashniTasdiqla, kunHisobla, kunniQaytaOch, kunVoqealari, tavsiyaHisobla,
 } = require('../../utils/avtolavka.utils');
 
@@ -46,17 +46,21 @@ class AvtolavkaController {
   agentlar = async (req, res) => {
     const agentlar = await AgentModel.findAll({
       where: { faol: true, avtolavka: true, diller: false },
-      attributes: ['id', 'fullname', 'telefon', 'mashina_raqam', 'transport'],
+      attributes: ['id', 'fullname', 'telefon', 'mashina_raqam', 'transport', 'territoriya_id', 'diller'],
       order: [['fullname', 'ASC']],
     });
     const sana = bugun();
     const natija = await Promise.all(agentlar.map(async a => {
       const ombor = agentOmbori(a.fullname);
       const [[q], [h]] = await Promise.all([
-        sequelize.query(`SELECT COUNT(*) tovar_soni, COALESCE(SUM(q),0) dona, COALESCE(SUM(s),0) summa FROM (
-            SELECT tovar_id, SUM(donada) q, SUM(donada * COALESCE(NULLIF(sotuv_narx,0), kirim_narx)) s
-            FROM tovar_register WHERE ombor = :ombor GROUP BY tovar_id HAVING q > 0.001) x`,
-          { replacements: { ombor }, type: sequelize.QueryTypes.SELECT }),
+        // 2026-12-29: summa — agentning o'z sotuv narxida (yuk shu narxda beriladi)
+        sequelize.query(`SELECT tovar_id, SUM(donada) q
+            FROM tovar_register WHERE ombor = :ombor GROUP BY tovar_id HAVING q > 0.001`,
+          { replacements: { ombor }, type: sequelize.QueryTypes.SELECT })
+          .then(async rows => {
+            const narx = await agentSotuvNarxi(a, rows.map(r => r.tovar_id));
+            return [{ tovar_soni: rows.length, dona: rows.reduce((x, r) => x + n(r.q), 0), summa: rows.reduce((x, r) => x + n(r.q) * n(narx[r.tovar_id]), 0) }];
+          }),
         sequelize.query(`SELECT
             MAX(CASE WHEN tur = 'yuklash' AND holat = 'tasdiqlangan' THEN raqam END) yuklash,
             MAX(CASE WHEN tur = 'qabul' THEN raqam END) qabul
@@ -72,9 +76,10 @@ class AvtolavkaController {
     res.send(natija);
   };
 
-  // GET /avtolavka/tovarlar?search= — asosiy ombordagi qoldiq va narxlar (yuklash formasi)
+  // GET /avtolavka/tovarlar?search=&agent_id= — asosiy ombordagi qoldiq va narxlar (yuklash formasi).
+  // agent_id berilsa har tovarga agent_narx — shu agentning o'z sotuv narxi (yuk shu narxda yoziladi).
   tovarlar = async (req, res) => {
-    const { search, all } = req.query;
+    const { search, all, agent_id } = req.query;
     const where = { faol: true, turi: 'tovar' };   // xom ashyo mashinaga yuklanmaydi
     if (search) where.nomi = { [Op.like]: `%${search}%` };
     const tovarlar = await TovarModel.findAll({
@@ -83,11 +88,15 @@ class AvtolavkaController {
     });
     // qoldiq — yuklash mumkin bo'lgan MAVJUD miqdor (distributsiya zakazlariga band qilingani ayirilgan;
     // tasdiqlash ham shu bilan tekshiradi — avtolavka.utils yuklashniTasdiqla)
-    const [mavjud, narx] = await Promise.all([mavjudQoldiq({ tovarIds: tovarlar.map(t => t.id) }), narxMap(tovarlar.map(t => t.id))]);
+    const ids = tovarlar.map(t => t.id);
+    const [mavjud, narx] = await Promise.all([mavjudQoldiq({ tovarIds: ids }), narxMap(ids)]);
+    const agent = agent_id ? await AgentModel.findByPk(agent_id) : null;
+    const agentNarx = agent ? await agentSotuvNarxi(agent, ids, narx) : null;
     res.send(tovarlar
       .map(t => ({
         ...t, qoldiq: mavjud.get(t.id)?.mavjud || 0, band: mavjud.get(t.id)?.band || 0,
         ...(narx[t.id] || { kirim_narx: 0, optom_narx: 0, chakana_narx: 0 }),
+        ...(agentNarx ? { agent_narx: agentNarx[t.id] || 0 } : {}),
       }))
       .filter(t => all === 'true' || t.qoldiq > EPS));
   };
@@ -123,7 +132,7 @@ class AvtolavkaController {
   yuklashCreate = async (req, res) => {
     const { agent_id, sana, izoh, qatorlar, tasdiqla } = req.body;
     const agent = await avtolavkaAgent(agent_id);
-    const tayyor = await qatorlarniTayyorla(qatorlar);
+    const tayyor = await qatorlarniTayyorla(qatorlar, agent);   // narx — agentning o'z sotuv narxi
     const t = await sequelize.transaction();
     let hujjat;
     try {
@@ -159,7 +168,7 @@ class AvtolavkaController {
       if (sanaMi(sana)) yangi.sana = sana;
       if (izoh !== undefined) yangi.izoh = izoh || null;
       if (qatorlar) {
-        const tayyor = await qatorlarniTayyorla(qatorlar);
+        const tayyor = await qatorlarniTayyorla(qatorlar, await AgentModel.findByPk(hujjat.agent_id, { transaction: t }));
         await AvtolavkaQatorModel.destroy({ where: { hujjat_id: hujjat.id }, transaction: t });
         await AvtolavkaQatorModel.bulkCreate(tayyor.map(q => ({ ...q, hujjat_id: hujjat.id })), { transaction: t });
         yangi.jami_dona  = tayyor.reduce((s, q) => s + q.dona, 0);
@@ -242,12 +251,12 @@ class AvtolavkaController {
     const ombor = agentOmbori(agent.fullname);
     const map = await omborQoldiq(ombor);
     const ids = Object.keys(map).filter(id => map[id].qoldiq > EPS).map(Number);
-    const narx = await narxMap(ids);
+    const narx = await agentSotuvNarxi(agent, ids);   // agentning o'z sotuv narxi
     const tovarlar = ids.map(id => ({
       tovar_id: id, tovar_nomi: map[id].tovar_nomi, turkum: map[id].turkum,
       qoldiq: +map[id].qoldiq.toFixed(3),
-      narx: narx[id]?.chakana_narx || 0,
-      summa: +(map[id].qoldiq * (narx[id]?.chakana_narx || 0)).toFixed(2),
+      narx: narx[id] || 0,
+      summa: +(map[id].qoldiq * (narx[id] || 0)).toFixed(2),
     })).sort((a, b) => a.tovar_nomi.localeCompare(b.tovar_nomi));
     res.send({
       agent: { id: agent.id, fullname: agent.fullname }, ombor, tovarlar,
@@ -312,11 +321,11 @@ class AvtolavkaController {
       const agent = await avtolavkaAgent(req.query.agent_id);
       const map = await omborQoldiq(agentBrakOmbori(agent.fullname));
       const ids = Object.keys(map).filter(id => map[id].qoldiq > EPS).map(Number);
-      const narx = ids.length ? await narxMap(ids) : {};
+      const narx = ids.length ? await agentSotuvNarxi(agent, ids) : {};
       return res.send({
         agent: { id: agent.id, fullname: agent.fullname }, ombor: agentBrakOmbori(agent.fullname),
         qatorlar: ids.map(id => ({ tovar_id: id, tovar_nomi: map[id].tovar_nomi, turkum: map[id].turkum || null, dona: +map[id].qoldiq.toFixed(3),
-          narx: n(narx[id] && narx[id].chakana_narx), summa: Math.round(map[id].qoldiq * n(narx[id] && narx[id].chakana_narx)) })),
+          narx: n(narx[id]), summa: Math.round(map[id].qoldiq * n(narx[id])) })),
       });
     }
     const rows = await sequelize.query(`SELECT ombor, COUNT(DISTINCT tovar_id) xil, SUM(q) dona FROM (
@@ -355,6 +364,7 @@ class AvtolavkaController {
       }
       if (!kerak.size) throw new HttpException(400, `${agent.fullname}da qaytariladigan brak tovar yo'q`);
       const narx = await narxMap([...kerak.keys()]);
+      const aNarx = await agentSotuvNarxi(agent, [...kerak.keys()], narx);   // hujjat narxi — agentning o'z sotuv narxi
       const vaqt = new Date();
       const h = await AvtolavkaHujjatModel.create({
         raqam: await raqamYarat('brak_qabul', t), tur: 'brak_qabul', agent_id: agent.id, agent_nomi: agent.fullname, ombor,
@@ -365,11 +375,11 @@ class AvtolavkaController {
       let jamiDona = 0, jamiSumma = 0;
       for (const [id, dona] of kerak) {
         const nx = narx[id] || { kirim_narx: 0, optom_narx: 0, chakana_narx: 0 };
-        const q = { tovar_id: id, tovar_nomi: bor[id].tovar_nomi, turkum: bor[id].turkum || null, blok: 0, narx: n(nx.chakana_narx) };
-        qatorYoz.push({ hujjat_id: h.id, ...q, kirim_narx: n(nx.kirim_narx), dona, brak_dona: dona, summa: Math.round(dona * n(nx.chakana_narx)) });
+        const q = { tovar_id: id, tovar_nomi: bor[id].tovar_nomi, turkum: bor[id].turkum || null, blok: 0, narx: n(aNarx[id]) };
+        qatorYoz.push({ hujjat_id: h.id, ...q, kirim_narx: n(nx.kirim_narx), dona, brak_dona: dona, summa: Math.round(dona * n(aNarx[id])) });
         regYoz.push(regYozuv({ q, ombor, tur: 'chiqim', manba_tur: 'qabul', manba_id: h.id, dona, narx: nx, sana: vaqt }));
         regYoz.push(regYozuv({ q, ombor: BRAK_OMBOR, tur: 'kirim', manba_tur: 'qabul', manba_id: h.id, dona, narx: nx, sana: vaqt }));
-        jamiDona += dona; jamiSumma += dona * n(nx.chakana_narx);
+        jamiDona += dona; jamiSumma += dona * n(aNarx[id]);
       }
       await AvtolavkaQatorModel.bulkCreate(qatorYoz, { transaction: t });
       await TovarRegisterModel.bulkCreate(regYoz, { transaction: t });
@@ -406,6 +416,7 @@ class AvtolavkaController {
       // Ilgari bu yerda xato berilib, hammasini sotgan agentning kunini yopib bo'lmasdi.
       boshMashina = !ids.length;
       const narx = boshMashina ? {} : await narxMap(ids);
+      const aNarx = boshMashina ? {} : await agentSotuvNarxi(agent, ids, narx);   // hujjat narxi — agentning o'z sotuv narxi
       const vaqt = new Date();
       const hujjatSana = sanaMi(sana) ? sana : bugun();
       // Bo'sh mashina qabuli shu kunga allaqachon yozilgan bo'lsa (tugma qayta bosildi) — ikkinchisi yaratilmaydi.
@@ -449,12 +460,13 @@ class AvtolavkaController {
         }
         const farq = +(k.qoldiq - qabul - brak).toFixed(3);
         const nx = narx[id] || { kirim_narx: 0, optom_narx: 0, chakana_narx: 0 };
-        const q = { tovar_id: id, tovar_nomi: k.tovar_nomi, turkum: k.turkum, blok: 0, narx: nx.chakana_narx };
+        const an = n(aNarx[id]);
+        const q = { tovar_id: id, tovar_nomi: k.tovar_nomi, turkum: k.turkum, blok: 0, narx: an };
         qatorYoz.push({
           hujjat_id: hujjat.id, tovar_id: id, tovar_nomi: k.tovar_nomi, turkum: k.turkum,
-          narx: nx.chakana_narx, kirim_narx: nx.kirim_narx, blok: 0,
+          narx: an, kirim_narx: nx.kirim_narx, blok: 0,
           dona: qabul, kutilgan_dona: k.qoldiq, qabul_dona: qabul, brak_dona: brak, farq_dona: farq,
-          summa: +(qabul * nx.chakana_narx).toFixed(2),
+          summa: +(qabul * an).toFixed(2),
         });
         if (qabul > EPS) {
           regYoz.push(regYozuv({ q, ombor, tur: 'chiqim', manba_tur: 'qabul', manba_id: hujjat.id, dona: qabul, narx: nx, sana: vaqt }));
@@ -464,7 +476,7 @@ class AvtolavkaController {
           regYoz.push(regYozuv({ q, ombor, tur: 'chiqim', manba_tur: 'qabul', manba_id: hujjat.id, dona: brak, narx: nx, sana: vaqt }));
           regYoz.push(regYozuv({ q, ombor: BRAK_OMBOR, tur: 'kirim', manba_tur: 'qabul', manba_id: hujjat.id, dona: brak, narx: nx, sana: vaqt }));
         }
-        jamiDona += qabul; jamiSumma += qabul * nx.chakana_narx; jamiFarq += farq; jamiBrak += brak;
+        jamiDona += qabul; jamiSumma += qabul * an; jamiFarq += farq; jamiBrak += brak;
       }
       if (qatorYoz.length) await AvtolavkaQatorModel.bulkCreate(qatorYoz, { transaction: t });
       if (regYoz.length) await TovarRegisterModel.bulkCreate(regYoz, { transaction: t });

@@ -121,13 +121,31 @@ function regYozuv({ q, ombor, tur, manba_tur, manba_id, dona, narx, sana }) {
   };
 }
 
-/** Kiruvchi qatorlarni tovar ma'lumoti va narx bilan to'ldiradi */
-async function qatorlarniTayyorla(qatorlar) {
+/** Agentga beriladigan tovar narxi — AGENTNING O'Z SOTUV NARXI (2026-12-29): agent mijozga qaysi narxda sotsa
+    (agentNarxXaritasi, mijozsiz: agent narxi → viloyat narxi → standart ro'yxat/eski narx), yuk ham shu narxda
+    hisoblanadi. Topilmasa — oxirgi chakana narx. Agent yo'q yoki diller — chakana. Qaytadi: { tovar_id: narx }.
+    Faqat hujjat qatori narxi/summasi uchun: tovar_register dagi chakana_narx (umumiy "oxirgi narx") o'zgarmaydi. */
+async function agentSotuvNarxi(agent, ids, narx = null) {
+  const idlar = [...new Set((ids || []).map(Number))].filter(Boolean);
+  const nm = narx || await narxMap(idlar);
+  const out = {};
+  idlar.forEach(id => { out[id] = n(nm[id] && nm[id].chakana_narx); });
+  if (!agent || agent.diller || !idlar.length) return out;
+  const { agentNarxXaritasi } = require('./narx.utils');   // narx.utils bu fayldan narxMap oladi — aylanma require
+  const r = await agentNarxXaritasi({ agent, tovarIds: idlar, skidkasiz: true });
+  (r.narxlar || []).forEach(x => { if (n(x.narx) > 0) out[x.tovar_id] = n(x.narx); });
+  return out;
+}
+
+/** Kiruvchi qatorlarni tovar ma'lumoti va narx bilan to'ldiradi.
+    agent berilsa narx — agentning o'z sotuv narxi (agentSotuvNarxi), klient yuborgan narx e'tiborga olinmaydi. */
+async function qatorlarniTayyorla(qatorlar, agent = null) {
   if (!Array.isArray(qatorlar) || !qatorlar.length) throw new HttpException(400, 'Kamida bitta tovar kerak');
   const ids = [...new Set(qatorlar.map(q => parseInt(q.tovar_id)).filter(Boolean))];
   const tovarlar = await TovarModel.findAll({ where: { id: { [Op.in]: ids } }, raw: true });
   const tMap = {}; tovarlar.forEach(t => { tMap[t.id] = t; });
   const narx = await narxMap(ids);
+  const agentNarx = agent ? await agentSotuvNarxi(agent, ids, narx) : null;
 
   const birlashgan = {};
   for (const q of qatorlar) {
@@ -137,7 +155,7 @@ async function qatorlarniTayyorla(qatorlar) {
     if (dona <= 0) throw new HttpException(400, `"${t.nomi}": miqdor noldan katta bo'lishi kerak`);
     const nx = narx[t.id] || { kirim_narx: 0, optom_narx: 0, chakana_narx: 0 };
     if (n(q.narx) < 0) throw new HttpException(400, `"${t.nomi}": narx manfiy bo'lishi mumkin emas`);
-    const sotuv = n(q.narx) || nx.chakana_narx;
+    const sotuv = agentNarx ? n(agentNarx[t.id]) : (n(q.narx) || nx.chakana_narx);
     const k = birlashgan[t.id] || (birlashgan[t.id] = {
       tovar_id: t.id, tovar_nomi: t.nomi, turkum: t.turkum || null,
       narx: sotuv, kirim_narx: nx.kirim_narx, blok: 0, dona: 0, summa: 0,
@@ -499,7 +517,7 @@ async function tavsiyaHisobla(agent) {
   const ids = Object.keys(ortacha).map(Number);
   const [tovarlar, asosiy, mashina, narx] = await Promise.all([
     ids.length ? TovarModel.findAll({ where: { id: { [Op.in]: ids } }, attributes: ['id', 'nomi', 'turkum', 'blokdagi_soni'], raw: true }) : [],
-    yuklashQoldigi(), omborQoldiq(ombor), narxMap(ids),
+    yuklashQoldigi(), omborQoldiq(ombor), agentSotuvNarxi(agent, ids),
   ]);
   const qatorlar = tovarlar.map(t => {
     const bs = Math.max(1, +t.blokdagi_soni || 1);
@@ -510,7 +528,7 @@ async function tavsiyaHisobla(agent) {
     return {
       tovar_id: t.id, tovar_nomi: t.nomi, turkum: t.turkum, blokdagi_soni: bs,
       ortacha: +ortacha[t.id].toFixed(1), mashinada: bor, omborda, tavsiya,
-      narx: narx[t.id]?.chakana_narx || 0,
+      narx: narx[t.id] || 0,
     };
   }).filter(r => r.tavsiya > 0 || r.mashinada > 0).sort((a, b) => b.ortacha - a.ortacha);
 
@@ -527,6 +545,6 @@ async function tavsiyaHisobla(agent) {
 
 module.exports = {
   BRAK_OMBOR, PREFIKS, INCLUDE, EPS, bugun, sanaMi, n, lokalKun,
-  raqamYarat, avtolavkaAgent, narxMap, omborQoldiq, yuklashQoldigi, regYozuv, qatorlarniTayyorla,
+  raqamYarat, avtolavkaAgent, narxMap, agentSotuvNarxi, omborQoldiq, yuklashQoldigi, regYozuv, qatorlarniTayyorla,
   yuklashniTasdiqla, kunHisobla, kunniQaytaOch, kunVoqealari, tavsiyaHisobla, SOTUV_RADIUS_M,
 };
