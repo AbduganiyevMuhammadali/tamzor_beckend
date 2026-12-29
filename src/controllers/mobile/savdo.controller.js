@@ -198,15 +198,13 @@ async function createAriza({ body, agent, turi, manba = 'mobil', webUser = null,
     if (s && s >= kunKey(vaqt)) tolovSana = s;
   }
   /* 2026-12-28: AGENT qarzga sotuvida to'lov sanasi sotuv kunidan ko'pi bilan QARZ_MAX_KUN (5) kun.
-     Onlayn — undan keyingi sana rad etiladi (400); oflayn (tovar allaqachon berilgan) — 5 kunga qisqartiriladi.
+     2026-12-29: undan keyingi sana RAD ETILMAYDI (onlayn ham) — 5 kunga qisqartiriladi: eski ilova (<1.2.6) standart
+     muddatni mijoz kartasidan (30 kun) yuboradi, rad etilsa sotuv telefonda qolib, qarz/tovar/naqd hisobga kirmasdi.
      Sana berilmasa — sotuv kuni + min(mijoz muddati, 5). Diller sotuvi bunga kirmaydi. */
   if (turi === 'sotish' && qarzQism > 0.005 && agent && !agent.diller) {
     const chegara = new Date(vaqt); chegara.setDate(chegara.getDate() + QARZ_MAX_KUN);
     const chegaraKun = kunKey(chegara);
-    if (tolovSana && tolovSana > chegaraKun) {
-      if (!oflayn) throw new HttpException(400, `Qarzni to'lash sanasi ko'pi bilan ${QARZ_MAX_KUN} kun keyin bo'lishi mumkin (${chegaraKun.split('-').reverse().join('.')} gacha)`);
-      tolovSana = chegaraKun;
-    }
+    if (tolovSana && tolovSana > chegaraKun) tolovSana = chegaraKun;
     if (!tolovSana) {
       const muddat = Math.min(parseInt(mijozOldin.tolov_muddati_kun, 10) || QARZ_MAX_KUN, QARZ_MAX_KUN);
       const d = new Date(vaqt); d.setDate(d.getDate() + muddat);
