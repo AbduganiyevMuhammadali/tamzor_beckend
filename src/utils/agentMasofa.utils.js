@@ -9,9 +9,14 @@
  *  • oldingi nuqtadan tezligi MAX_TEZLIK dan oshgan nuqta GPS xatosi deb tashlanadi;
  *  • ilova yopiq turgan oraliq (UZILISH_SEK dan uzoq nuqtasiz) to'g'ri chiziq bilan qo'shiladi va
  *    alohida `uzilish_km` da ko'rsatiladi — haqiqiy yo'l undan uzunroq bo'lishi mumkin.
+ *  • agent logini boshqa joydagi ikkinchi telefonda ham ochilgan bo'lsa (masalan ofisda), uning nuqtalari ham shu
+ *    agent nomidan keladi va ikki telefon orasi "yo'l" bo'lib qo'shilardi (2026-12-30: Surxondaryo ↔ Buvayda, 437 km).
+ *    Shuning uchun agent ish hududi markazidan (mijozlari koordinatalarining medianasi) BEGONA_KM dan uzoq
+ *    nuqtalar hisobga olinmaydi, soni `begona` da qaytadi.
  * Har kun alohida hisoblanadi (Toshkent vaqti, server TZ) — bir kunning yo'li keyingisiga qo'shilmaydi.
  */
 const { Op } = require('sequelize');
+const sequelize = require('../db/db-sequelize');
 const AgentModel = require('../models/agent.model');
 const { AgentLocationModel } = require('../models/hisobot.model');
 const HttpException = require('./HttpException.utils');
@@ -22,11 +27,41 @@ const LANGAR_M = 30;          // turgan joydagi GPS titrashi shu radiusda qoladi
 const MAX_TEZLIK = 42;        // m/s ≈ 150 km/soat — undan tez "sakrash" GPS xatosi
 const XATO_MIN_M = 300;       // kichik siljish hech qachon xato deb tashlanmaydi
 const UZILISH_SEK = 15 * 60;  // 15 daqiqa nuqta kelmagan bo'lsa — ilova yopiq turgan
+const BEGONA_KM = 150;        // ish hududi markazidan bundan uzoq nuqta — boshqa telefondan
+const MIN_MIJOZ = 5;          // markaz uchun koordinatali mijoz shundan kam bo'lsa — hudud mijozlari olinadi
 const MAKS_KUN = 92;
 const NUQTA_LIMIT = 300000;
 const IZ_MAX = 2000;          // xaritaga ko'pi bilan shuncha nuqta
 
 const km = (m) => Math.round(m / 100) / 10;   // metr → km, 0,1 aniqlikda
+
+const mediana = (a) => { const x = [...a].sort((p, q) => p - q); return x[Math.floor(x.length / 2)]; };
+
+/** Agent ish hududi markazi: o'z mijozlari koordinatalarining medianasi (bitta-yarimta xato koordinata siljitmaydi);
+    mijozi kam bo'lsa — hududidagi hamma agentlar mijozlari; u ham bo'lmasa markaz yo'q (filtr ishlamaydi). */
+async function ishMarkazlari(agentlar) {
+  const rows = await sequelize.query(`
+    SELECT m.agent_id, a.territoriya_id, m.lat, m.lng FROM mijoz m JOIN agent a ON a.id = m.agent_id
+    WHERE m.deletedAt IS NULL AND m.lat IS NOT NULL AND m.lng IS NOT NULL AND m.lat <> 0 AND m.lng <> 0`,
+  { type: sequelize.QueryTypes.SELECT });
+  const guruhla = (kalit) => {
+    const g = new Map();
+    for (const r of rows) {
+      if (r[kalit] == null) continue;
+      if (!g.has(r[kalit])) g.set(r[kalit], { lat: [], lng: [] });
+      const x = g.get(r[kalit]); x.lat.push(Number(r.lat)); x.lng.push(Number(r.lng));
+    }
+    return g;
+  };
+  const agentBy = guruhla('agent_id'), hududBy = guruhla('territoriya_id');
+  const yetarli = (x) => x && x.lat.length >= MIN_MIJOZ;
+  const out = new Map();
+  for (const a of agentlar) {
+    const x = [agentBy.get(a.id), hududBy.get(a.territoriya_id)].find(yetarli);
+    if (x) out.set(a.id, { lat: mediana(x.lat), lng: mediana(x.lng) });
+  }
+  return out;
+}
 
 /** Bir agentning bir kunlik nuqtalari (vaqt bo'yicha tartiblangan) → masofa */
 function kunHisobla(nuqtalar) {
@@ -71,6 +106,7 @@ async function agentMasofa(q = {}) {
     order: [['agent_id', 'ASC'], ['sana', 'ASC'], ['id', 'ASC']], raw: true, limit: NUQTA_LIMIT,
   }) : [];
 
+  const markazlar = await ishMarkazlari(agentlar);
   // agent → kun → nuqtalar
   const guruh = new Map();
   for (const r of rows) {
@@ -89,7 +125,10 @@ async function agentMasofa(q = {}) {
       const kunlar = {};
       let jami = 0, kunSoni = 0, uzilishJami = 0;
       for (const [k, nuqtalar] of (guruh.get(a.id) || new Map())) {
-        const h = kunHisobla(nuqtalar);
+        const markaz = markazlar.get(a.id);
+        const ozi = markaz ? nuqtalar.filter(p => (masofaMetr(markaz.lat, markaz.lng, p.lat, p.lng) || 0) <= BEGONA_KM * 1000) : nuqtalar;
+        const h = kunHisobla(ozi);
+        h.begona = nuqtalar.length - ozi.length;
         if (izKerak) {
           const qadam = Math.ceil(h.yaroqli.length / IZ_MAX);
           iz = h.yaroqli.filter((_, i) => i % qadam === 0 || i === h.yaroqli.length - 1)
@@ -124,7 +163,7 @@ async function agentMasofa(q = {}) {
       yurgan_kun: yurganKun, ortacha_km: yurganKun ? Math.round(jamiKm / yurganKun * 10) / 10 : 0,
       yurgan_agent: natija.filter(a => a.jami_km > 0).length, eng_kop: engKop,
     },
-    qoida: { langar_m: LANGAR_M, max_tezlik_kmh: Math.round(MAX_TEZLIK * 3.6), uzilish_daq: UZILISH_SEK / 60 },
+    qoida: { langar_m: LANGAR_M, max_tezlik_kmh: Math.round(MAX_TEZLIK * 3.6), uzilish_daq: UZILISH_SEK / 60, begona_km: BEGONA_KM },
     ...(izKerak ? { iz: iz || [] } : {}),
   };
 }
