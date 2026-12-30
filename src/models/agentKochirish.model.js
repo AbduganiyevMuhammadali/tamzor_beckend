@@ -34,7 +34,8 @@ AgentKochirishQatorModel.init({
   tovar_id:     { type: DataTypes.INTEGER, allowNull: false },
   tovar_nomi:   { type: DataTypes.STRING(120), allowNull: false },
   dona:         son('dona', 3),
-  tannarx:      son('tannarx'),
+  tannarx:      son('tannarx'),   // ombor harakati (tovar_register) shu narxda
+  narx:         son('narx'),      // 2026-12-30: qabul qiluvchi agentning sotuv narxi; summa = dona × narx
   summa:        son('summa'),
 }, { sequelize, modelName: 'AgentKochirishQatorModel', tableName: 'agent_kochirish_qator', timestamps: true });
 

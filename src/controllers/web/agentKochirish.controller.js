@@ -5,7 +5,8 @@
  *   GET    /avtolavka/kochirish/:id        — tafsilot (qatorlar + audit)
  *   PATCH  /avtolavka/kochirish/:id        — tahrirlash (delta)
  *   POST   /avtolavka/kochirish/:id/bekor  — bekor qilish (teskari harakat)
- *   GET    /avtolavka/agent-qoldiq         — forma uchun agent omboridagi sotiladigan qoldiq
+ *   GET    /avtolavka/agent-qoldiq?agent_id&ga_agent_id — forma uchun agent omboridagi sotiladigan qoldiq;
+ *                                             narx — qabul qiluvchi agentning sotuv narxi (ga_agent_id bo'lmasa — shu agentniki)
  */
 const K = require('../../utils/agentKochirish.utils');
 const HttpException = require('../../utils/HttpException.utils');
@@ -28,7 +29,7 @@ class AgentKochirishController {
 
   bekor = async (req, res) => { res.send(await K.bekorQil(req.params.id, req.body || {}, req.currentUser)); };
 
-  agentQoldiq = async (req, res) => { res.send(await K.agentQoldiq(req.query.agent_id)); };
+  agentQoldiq = async (req, res) => { res.send(await K.agentQoldiq(req.query.agent_id, req.query.ga_agent_id)); };
 }
 
 module.exports = new AgentKochirishController();

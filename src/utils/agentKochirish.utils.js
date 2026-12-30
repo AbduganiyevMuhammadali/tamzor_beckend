@@ -13,6 +13,8 @@
  *   • Yozuvlar o'chirilmaydi (jurnal to'liq qoladi), hamma narsa bitta tranzaksiyada, tovar
  *     qatorlari qulf ostida (qulf.utils tovarlarniQulfla) — parallel sotuv/yuklash bilan to'qnashmaydi.
  *   • Audit: agent_kochirish_audit (yaratildi / tahrirlandi / bekor_qilindi, eski → yangi, sabab).
+ *   • 2026-12-30: hujjat qiymati — QABUL QILUVCHI AGENTNING O'Z SOTUV NARXIDA (qator.narx, summa = dona × narx),
+ *     yuk berish bilan bir xil (avtolavka.utils agentSotuvNarxi). Register yozuvlari baribir tannarxda.
  */
 const { Op } = require('sequelize');
 const sequelize = require('../db/db-sequelize');
@@ -167,6 +169,15 @@ async function raqamOl(t) {
 
 const qatorJson = q => ({ tovar_id: Number(q.tovar_id), tovar_nomi: q.tovar_nomi, dona: r3(q.dona) });
 
+/** Agentning o'z sotuv narxi { tovar_id: narx } — yuk berish bilan bir qoida (agent narxi → viloyat → chakana) */
+function sotuvNarxi(agent, ids) {
+  if (!ids.length) return {};
+  const { agentSotuvNarxi } = require('./avtolavka.utils');
+  return agentSotuvNarxi(agent, ids);
+}
+// Eski qatorda narx bo'lmasa (migratsiyagacha) — tannarx
+const qatorNarxi = q => (n(q.narx) > 0 ? r2(q.narx) : r2(q.tannarx));
+
 /* ── O'qish ───────────────────────────────────────────── */
 
 const ITEM_SQL = `
@@ -195,7 +206,7 @@ async function bitta(id) {
   const json = s => { try { return s ? JSON.parse(s) : null; } catch (e) { return null; } };
   return {
     ...itemJson(k),
-    qatorlar: qatorlar.map(q => ({ id: q.id, tovar_id: q.tovar_id, tovar_nomi: q.tovar_nomi, dona: r3(q.dona), tannarx: r2(q.tannarx), summa: r2(q.summa) })),
+    qatorlar: qatorlar.map(q => ({ id: q.id, tovar_id: q.tovar_id, tovar_nomi: q.tovar_nomi, dona: r3(q.dona), narx: qatorNarxi(q), tannarx: r2(q.tannarx), summa: r2(q.summa) })),
     audit: audit.map(a => ({ amal: a.amal, eski: json(a.eski), yangi: json(a.yangi), sabab: a.sabab || null, user_nomi: a.user_nomi || null, vaqt: a.vaqt })),
   };
 }
@@ -236,19 +247,25 @@ async function royxat(q = {}) {
   };
 }
 
-/** Forma uchun: agentning sotiladigan omboridagi mavjud qoldiq [{ tovar_id, nomi, turkum, dona, tannarx }] */
-async function agentQoldiq(agentId) {
+/** Forma uchun: agentning sotiladigan omboridagi mavjud qoldiq [{ tovar_id, nomi, turkum, dona, narx, tannarx }].
+    narx — qabul qiluvchi agentning (gaAgentId) o'z sotuv narxi; u hali tanlanmagan bo'lsa — shu agentniki. */
+async function agentQoldiq(agentId, gaAgentId = null) {
   const agent = await AgentModel.findByPk(idOl(agentId, 'agent_id'));
   if (!agent) throw new HttpException(404, 'Agent topilmadi');
+  const gaBor = gaAgentId !== undefined && gaAgentId !== null && gaAgentId !== '';
+  const narxAgent = gaBor ? await AgentModel.findByPk(idOl(gaAgentId, 'ga_agent_id')) : agent;
+  if (!narxAgent) throw new HttpException(404, 'Agent topilmadi');
   const m = await mavjudQoldiq({ ombor: agentOmbori(agent.fullname) });
   const ids = [...m.entries()].filter(([, x]) => x.mavjud > EPS).map(([id]) => id);
   if (!ids.length) return [];
-  const [tovarlar, narx] = await Promise.all([
+  const [tovarlar, narx, sotuv] = await Promise.all([
     TovarModel.findAll({ where: { id: ids, turi: 'tovar' }, attributes: ['id', 'nomi', 'turkum'], raw: true }),
     tannarxXaritasi(new Date()),
+    sotuvNarxi(narxAgent, ids),
   ]);
   return tovarlar.map(t => ({
-    tovar_id: t.id, nomi: t.nomi, turkum: t.turkum || null, dona: r3(m.get(Number(t.id)).mavjud), tannarx: r2(narx[t.id] || 0),
+    tovar_id: t.id, nomi: t.nomi, turkum: t.turkum || null, dona: r3(m.get(Number(t.id)).mavjud),
+    narx: r2(sotuv[t.id] || 0), tannarx: r2(narx[t.id] || 0),
   })).sort((a, b) => String(a.nomi).localeCompare(String(b.nomi)));
 }
 
@@ -285,7 +302,7 @@ async function yarat(b, user) {
   const tovarBy = await tovarlarOl(ids);
   turiTekshir(ids, tovarBy);
   const nomBy = new Map([...tovarBy].map(([id, t]) => [id, t.nomi]));
-  const narx = await tannarxXaritasi(new Date());
+  const [narx, sotuv] = await Promise.all([tannarxXaritasi(new Date()), sotuvNarxi(ga, ids)]);
 
   let id;
   try {
@@ -300,8 +317,8 @@ async function yarat(b, user) {
         sana, izoh, sabab, holat: 'faol', sorov_id: sorovId, user_id: user ? user.id || null : null, user_nomi: userNomi(user),
       }, { transaction: t });
       const qatorlar = ids.map(tid => {
-        const tannarx = r2(narx[tid] || 0), dona = kerak.get(tid);
-        return { kochirish_id: hujjat.id, tovar_id: tid, tovar_nomi: tovarBy.get(tid).nomi, dona, tannarx, summa: r2(dona * tannarx) };
+        const tannarx = r2(narx[tid] || 0), sn = r2(sotuv[tid] || 0), dona = kerak.get(tid);
+        return { kochirish_id: hujjat.id, tovar_id: tid, tovar_nomi: tovarBy.get(tid).nomi, dona, tannarx, narx: sn, summa: r2(dona * sn) };
       });
       await AgentKochirishQatorModel.bulkCreate(qatorlar, { transaction: t });
       const reg = [];
@@ -353,6 +370,9 @@ async function tahrirla(idRaw, b, user) {
   const yangiIds = yangiQ ? [...yangiQ.keys()] : [];
   const tovarBy = await tovarlarOl(yangiIds);
   const narx = yangiQ ? await tannarxXaritasi(new Date()) : {};
+  // Yangi qo'shilgan tovar — qabul qiluvchi agentning hozirgi sotuv narxida; bor qator o'z narxini saqlaydi
+  const gaAgent = yangiQ ? await AgentModel.findByPk(oldin.ga_agent_id, { paranoid: false }) : null;
+  const sotuv = gaAgent ? await sotuvNarxi(gaAgent, yangiIds) : {};
 
   await sequelize.transaction(async (t) => {
     const k = await qulflabOl(AgentKochirishModel, id, t);
@@ -400,10 +420,10 @@ async function tahrirla(idRaw, b, user) {
       for (const tid of ids) {
         const yangi = yangiQ.get(tid) || 0, eski = eskiBy.get(tid);
         if (eski && yangi <= EPS) await eski.destroy({ transaction: t });
-        else if (eski && Math.abs(yangi - eski.dona) > EPS) await eski.update({ dona: yangi, summa: r2(yangi * eski.tannarx) }, { transaction: t });
+        else if (eski && Math.abs(yangi - eski.dona) > EPS) await eski.update({ dona: yangi, summa: r2(yangi * qatorNarxi(eski)) }, { transaction: t });
         else if (!eski && yangi > EPS) {
-          const tannarx = tannarxOf(tid);
-          await AgentKochirishQatorModel.create({ kochirish_id: id, tovar_id: tid, tovar_nomi: tovarBy.get(tid).nomi, dona: yangi, tannarx, summa: r2(yangi * tannarx) }, { transaction: t });
+          const tannarx = tannarxOf(tid), sn = r2(sotuv[tid] || 0);
+          await AgentKochirishQatorModel.create({ kochirish_id: id, tovar_id: tid, tovar_nomi: tovarBy.get(tid).nomi, dona: yangi, tannarx, narx: sn, summa: r2(yangi * sn) }, { transaction: t });
         }
       }
     }
