@@ -8,6 +8,18 @@
  */
 const sequelize = require('../../db/db-sequelize');
 const { DILLER_MIJOZ_EMAS } = require('../../utils/diller.utils');
+const { ishMarkazlari, ozNuqtasi } = require('../../utils/agentMasofa.utils');
+
+/* Oxirgi 15 daqiqada ish hududidan signal bergan agentlar (boshqa telefondagi login sanalmaydi — jonli xarita bilan bir xil) */
+async function onlaynAgentlar() {
+  const rows = await sequelize.query(`
+    SELECT l.agent_id, l.lat, l.lng, a.territoriya_id FROM agent_location l
+    JOIN agent a ON a.id = l.agent_id AND a.faol = 1 AND a.diller = 0 AND a.deletedAt IS NULL
+    WHERE l.rol = 'agent' AND l.sana >= DATE_SUB(UTC_TIMESTAMP(), INTERVAL 15 MINUTE)`, { type: sequelize.QueryTypes.SELECT });
+  if (!rows.length) return 0;
+  const markazlar = await ishMarkazlari(rows.map(r => ({ id: r.agent_id, territoriya_id: r.territoriya_id })));
+  return new Set(rows.filter(r => ozNuqtasi(markazlar.get(r.agent_id), r)).map(r => r.agent_id)).size;
+}
 
 const bir = async (sql, replacements = {}) =>
   (await sequelize.query(sql, { replacements, type: sequelize.QueryTypes.SELECT }))[0] || {};
@@ -64,10 +76,9 @@ class NavbatController {
                AND user_id IS NOT NULL AND DATE(sana) = CURDATE() GROUP BY user_id) k
            LEFT JOIN inkassatsiya i ON i.dostavchi_id = k.user_id AND i.sana = CURDATE()
            WHERE k.s - COALESCE(i.topshirilgan_summa, 0) > 0.5`),
-      bir(`SELECT
-             (SELECT COUNT(*) FROM agent WHERE faol = 1 AND deletedAt IS NULL AND diller = 0) jami,
-             (SELECT COUNT(DISTINCT agent_id) FROM agent_location
-                WHERE rol = 'agent' AND sana >= DATE_SUB(UTC_TIMESTAMP(), INTERVAL 15 MINUTE)) online`),
+      Promise.all([
+        bir('SELECT COUNT(*) jami FROM agent WHERE faol = 1 AND deletedAt IS NULL AND diller = 0'), onlaynAgentlar(),
+      ]).then(([x, online]) => ({ jami: x.jami, online })),
     ]);
 
     const avtoYuklanmagan = Math.max(0, n(avto.jami) - n(avto.yuklangan));

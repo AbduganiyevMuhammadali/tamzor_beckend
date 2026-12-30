@@ -14,6 +14,7 @@ const { dostavchiTopshir } = require('../../utils/dostavchiInkassatsiya.utils');
 const { Op, fn, col, literal } = require('sequelize');
 const sequelize = require('../../db/db-sequelize');
 const { tannarxXaritasi } = require('../../utils/tahlil.utils');
+const { ishMarkazlari, ozNuqtasi, BEGONA_KM } = require('../../utils/agentMasofa.utils');   // boshqa telefondan kelgan GPS nuqtalari
 const { omborTuri, brakOmboriMi } = require('../../utils/ombor.utils');   // 2026-12-15: kompaniya / agent omborlarini ajratish
 const { tzOffset, kunKey, KOCHIRISH_MANBA } = require('../../utils/tahlil.utils');
 
@@ -81,7 +82,11 @@ function davrSharti({ from, to }) {
  * { rows (agent_id, sana bo'yicha tartiblangan), kesildi }.
  */
 const GPS_AGENT_LIMIT = 5000;
+// Agent logini ochilgan boshqa telefon (ish hududidan 150 km dan uzoq) nuqtalari chiqarib tashlanadi.
+const markazlarOl = async (ids) => ishMarkazlari(await AgentModel.findAll({
+  where: { id: { [Op.in]: ids } }, attributes: ['id', 'territoriya_id'], raw: true, paranoid: false }));
 async function agentGpsTrek(ids, from, to, attributes) {
+  const markazlar = await markazlarOl(ids);
   const rows = [];
   let kesildi = false;
   const BOLAK = 10;   // bir vaqtda ko'pi bilan 10 ta so'rov — pool to'lib qolmasin
@@ -90,7 +95,7 @@ async function agentGpsTrek(ids, from, to, attributes) {
       where: { rol: 'agent', agent_id: id, sana: { [Op.between]: [from, to] } },
       attributes, order: [['sana', 'ASC']], raw: true, limit: GPS_AGENT_LIMIT,
     })));
-    for (const q of qism) { if (q.length >= GPS_AGENT_LIMIT) kesildi = true; rows.push(...q); }
+    for (const q of qism) { if (q.length >= GPS_AGENT_LIMIT) kesildi = true; rows.push(...q.filter(p => ozNuqtasi(markazlar.get(p.agent_id), p))); }
   }
   return { rows, kesildi };
 }
@@ -1253,17 +1258,17 @@ class HisobotController {
 
     // Har agentning ENG OXIRGI nuqtasi (sanadan qat'i nazar) —
     // kecha ishlagan bo'lsa ham "oxirgi ko'ringan joyi" ma'lum bo'lsin
-    const oxirgilar = await sequelize.query(`
-      SELECT l.agent_id, l.lat, l.lng, l.battery, l.sana
-      FROM agent_location l
-      JOIN (
-        SELECT agent_id, MAX(sana) mx
-        FROM agent_location
-        WHERE rol = 'agent' AND agent_id IN (:ids)
-        GROUP BY agent_id
-      ) t ON t.agent_id = l.agent_id AND t.mx = l.sana
-      WHERE l.rol = 'agent'`,
-      { replacements: { ids }, type: sequelize.QueryTypes.SELECT });
+    // 2026-12-30: faqat ish hududidagi nuqta — login ochilgan boshqa telefon agentni u yerda ko'rsatmasin
+    const markazlar = await markazlarOl(ids);
+    const oxirgilar = (await Promise.all(ids.map(id => {
+      const m = markazlar.get(id);
+      return sequelize.query(`
+        SELECT agent_id, lat, lng, battery, sana FROM agent_location
+        WHERE rol = 'agent' AND agent_id = :id AND lat IS NOT NULL AND lng IS NOT NULL
+          ${m ? 'AND ST_Distance_Sphere(POINT(lng, lat), POINT(:mlng, :mlat)) <= :radius' : ''}
+        ORDER BY sana DESC, id DESC LIMIT 1`,
+      { replacements: { id, ...(m ? { mlat: m.lat, mlng: m.lng, radius: BEGONA_KM * 1000 } : {}) }, type: sequelize.QueryTypes.SELECT });
+    }))).flat();
 
     const oxirgiMap = {};
     oxirgilar.forEach(o => { oxirgiMap[o.agent_id] = o; });
@@ -1369,10 +1374,11 @@ class HisobotController {
     if (date) {
       where.sana = { [Op.gte]: new Date(date + 'T00:00:00'), [Op.lte]: new Date(date + 'T23:59:59') };
     }
-    const nuqtalar = await AgentLocationModel.findAll({
+    const markaz = (await markazlarOl([Number(agent_id)])).get(Number(agent_id));
+    const nuqtalar = (await AgentLocationModel.findAll({
       where, order: [['sana', 'ASC']], limit: 2000,
       attributes: ['id', 'lat', 'lng', 'battery', 'sana'],
-    });
+    })).filter(p => ozNuqtasi(markaz, p));
 
     // Tashriflar: savdo (ariza) — yashil, sotmaslik — qizil (xarita markerlari uchun)
     // Kun mahalliy vaqt bo'yicha (CONVERT_TZ) — dashboard/tahlil bilan bir xil qoida

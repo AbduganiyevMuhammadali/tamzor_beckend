@@ -39,11 +39,21 @@ const mediana = (a) => { const x = [...a].sort((p, q) => p - q); return x[Math.f
 
 /** Agent ish hududi markazi: o'z mijozlari koordinatalarining medianasi (bitta-yarimta xato koordinata siljitmaydi);
     mijozi kam bo'lsa — hududidagi hamma agentlar mijozlari; u ham bo'lmasa markaz yo'q (filtr ishlamaydi). */
-async function ishMarkazlari(agentlar) {
-  const rows = await sequelize.query(`
+const KESH_MS = 5 * 60 * 1000;   // jonli xarita tez-tez so'raydi — mijozlar har safar o'qilmaydi
+let mijozKesh = null;
+function mijozNuqtalari() {
+  if (mijozKesh && Date.now() - mijozKesh.vaqt < KESH_MS) return mijozKesh.promise;
+  const yozuv = { vaqt: Date.now(), promise: sequelize.query(`
     SELECT m.agent_id, a.territoriya_id, m.lat, m.lng FROM mijoz m JOIN agent a ON a.id = m.agent_id
     WHERE m.deletedAt IS NULL AND m.lat IS NOT NULL AND m.lng IS NOT NULL AND m.lat <> 0 AND m.lng <> 0`,
-  { type: sequelize.QueryTypes.SELECT });
+  { type: sequelize.QueryTypes.SELECT }) };
+  mijozKesh = yozuv;
+  yozuv.promise.catch(() => { if (mijozKesh === yozuv) mijozKesh = null; });
+  return yozuv.promise;
+}
+/** agentlar: [{ id, territoriya_id }] → Map(agent id → { lat, lng }) */
+async function ishMarkazlari(agentlar) {
+  const rows = await mijozNuqtalari();
   const guruhla = (kalit) => {
     const g = new Map();
     for (const r of rows) {
@@ -62,6 +72,10 @@ async function ishMarkazlari(agentlar) {
   }
   return out;
 }
+
+/** Nuqta agentning o'z telefonidanmi (ish hududi ichida). Markaz noma'lum bo'lsa — ha */
+const ozNuqtasi = (markaz, p) => !markaz
+  || (masofaMetr(markaz.lat, markaz.lng, Number(p.lat), Number(p.lng)) || 0) <= BEGONA_KM * 1000;
 
 /** Bir agentning bir kunlik nuqtalari (vaqt bo'yicha tartiblangan) → masofa */
 function kunHisobla(nuqtalar) {
@@ -126,7 +140,7 @@ async function agentMasofa(q = {}) {
       let jami = 0, kunSoni = 0, uzilishJami = 0;
       for (const [k, nuqtalar] of (guruh.get(a.id) || new Map())) {
         const markaz = markazlar.get(a.id);
-        const ozi = markaz ? nuqtalar.filter(p => (masofaMetr(markaz.lat, markaz.lng, p.lat, p.lng) || 0) <= BEGONA_KM * 1000) : nuqtalar;
+        const ozi = nuqtalar.filter(p => ozNuqtasi(markaz, p));
         const h = kunHisobla(ozi);
         h.begona = nuqtalar.length - ozi.length;
         if (izKerak) {
@@ -168,4 +182,4 @@ async function agentMasofa(q = {}) {
   };
 }
 
-module.exports = { agentMasofa, kunHisobla };
+module.exports = { agentMasofa, kunHisobla, ishMarkazlari, ozNuqtasi, BEGONA_KM };
