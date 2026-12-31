@@ -18,5 +18,6 @@ router.get('/xodim',          auth(), ahf(c.xodim));
 router.get('/reyting',        auth(), ahf(c.reyting));   // mijozlar reytingi: bosh sahifa bloki va hisobot
 router.get('/agent-qarz',     auth(), ahf(c.agentQarz)); // agentlar hisob-kitobi: do'kon qarzi, astatka, qo'lidagi naqd
 router.get('/agent-masofa',   auth(), ahf(c.agentMasofa)); // agent kuniga qancha km yurgani (GPS)
+router.get('/agent-tashrif',  auth(), ahf(c.agentTashrif)); // agent har kuni nechta do'konga bordi, savdo bo'ldimi
 
 module.exports = router;

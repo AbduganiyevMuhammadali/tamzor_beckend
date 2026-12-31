@@ -15,6 +15,7 @@
  *   reyting        — mijozlar reytingi: kim ishonchli, kim xavfli, nega rad etishadi, kim va'da berdi
  *   agentQarz      — agentlar hisob-kitobi: do'kon qarzi, astatka, umumiy qarz, qo'lidagi naqd (viloyat bo'yicha)
  *   agentMasofa    — agent kuniga qancha km yurgani (GPS), agent × kun
+ *   agentTashrif   — agent har kuni nechta do'konga borgani va natijasi (savdo / sotilmadi), agent × kun
  *
  * Qoidalar (tannarx, davr, ichki ko'chirish) — utils/tahlil.utils.js da.
  */
@@ -1164,10 +1165,26 @@ class TahlilController {
     res.send(await require('../../utils/agentQarz.utils').agentHisoblari({ territoriya_id }));
   };
 
+  /* Agent tashriflari — har kuni nechta do'konga bordi, savdo bo'ldimi. Qoidalar — utils/agentTashrif.utils.js. */
+  agentTashrif = async (req, res) => {
+    res.send(await require('../../utils/agentTashrif.utils').agentTashrif(req.query));
+  };
+
   /* GET /tahlil/agent-masofa?dan&gacha&agent_id&territoriya_id[&iz=1] — AGENT KUNIGA QANCHA YO'L YURGANI (km),
      mobil GPS nuqtalaridan, har kun alohida. Qoidalar — utils/agentMasofa.utils.js. */
   agentMasofa = async (req, res) => {
-    res.send(await require('../../utils/agentMasofa.utils').agentMasofa(req.query));
+    const d = await require('../../utils/agentMasofa.utils').agentMasofa(req.query);
+    // Bir kunlik yo'l (iz=1): xaritaga shu kuni borgan do'konlari va 1 soatdan uzun to'xtashlari ham
+    if (d.iz) {
+      const agentId = parseInt(req.query.agent_id, 10);
+      const [dokonlar, toxtashlar] = await Promise.all([
+        require('../../utils/agentTashrif.utils').kunDokonlari(agentId, d.dan),
+        require('../../utils/agentToxtash.utils').toxtashlar({ kun: d.dan, agentId }),
+      ]);
+      d.dokonlar = dokonlar;
+      d.toxtashlar = toxtashlar;
+    }
+    res.send(d);
   };
 }
 
